@@ -147,7 +147,7 @@ class AlphaZeroParallel:
             writer.add_scalar('Networks/Avg_Entropy', np.mean(all_entropies), iteration)
             writer.add_histogram('Networks/Value_Predictions', np.asarray(all_network_values), iteration)
             writer.add_scalar('Selfplay/Avg_Game_Length', np.mean(all_game_lengths), iteration)
-            writer.add_scalar('Selfplay/Elo', elo, iteration)
+            writer.add_scalar('Performance/Elo', elo, iteration)
 
             # normalize then turn into percents
             all_game_results = all_game_results / np.sum(all_game_results) * 100        
@@ -173,10 +173,10 @@ class AlphaZeroParallel:
             print()
             """
 
-        # After the loop, before the script naturally ends:
+        # make sure writer finishes logging before script ends (important)
         writer.flush()
         writer.close()
-        time.sleep(1)   # just to be safe
+        time.sleep(1)
 
     def self_play_worker(self, network_path, game_class, args, queue):
         # Recreate game and network on this worker's GPU
@@ -252,11 +252,6 @@ class AlphaZeroParallel:
                             return_game_results[PLAYER_1_WIN_INDEX] += 1
                         elif player == -1:
                             return_game_results[PLAYER_NEG_1_WIN_INDEX] += 1
-                    elif value == -1:   # if game results in a lost
-                        if player == 1:
-                            return_game_results[PLAYER_NEG_1_WIN_INDEX] += 1
-                        elif player == -1:
-                            return_game_results[PLAYER_1_WIN_INDEX] += 1
 
                     return_game_lengths.append(spg.game_length)
 
@@ -351,31 +346,33 @@ tensorboard --logdir=runs
 http://localhost:6006/
 
 Notes:
+- congklak cuma perlu satu instance aja, bs di reuse dmn aja. tapi biar bagus di bbrp tempat dibuat instance baru
+- mcts juga sama, asal networknya sama bisa di reuse dmn aja
+- Contoh neutral state, state prespective player 1, state prespective player -1 
 - for more accurate elos, increase num_games_for_elo
 - congklak without MP blom sama dengan congklak with MP
 - state is not properly represented for nn
 - added 50-50 chance of starting with player 1 or -1
 - skip index gbs diganti jadi variable di class Congklak krn networknya harus blajar kalo ad angka 1 di skip index actionnya harus 7 (skip).
 - sebelom muzero, review cat flow. cat flow mungkin udh g valid lagi krn beberapa kode udh di ganti.
-- for tictactoe and connect4 in the alphazero from scratch video, check for lost isnt implemented bcs you cannot lose on your turn (kecuali pas nanti klo udh di refactor jadi first to 50)
 - added temperature_action_probs /= np.sum(temperature_action_probs) to prevent ValueError: probabilities do not sum to 1
 - get_value_and_terminated() argument action diganti player. inputnya tetep sama 
 - biar gampang, get next state() selalu expect state dari prespective player == 1. Kalo argumen playernya == -1, di change prespective di awal dan sebelom return
-
-Run results:
-- g draw krn susah untuk draw, draw kan harus 49-49, kebanyakan game berakhir dengan poin selain itu.
+- Biasanya game2 yg udh solved berakhir dalam draw selama agentnya play optimally. tapi untuk congklak jarang draw krn susah untuk draw. draw kan harus 49-49, kebanyakan game berakhir dengan poin selain itu.
+  optimal di congklak adalah siapapun yg menang duluan menang.
 
 todo:
+- cb nanti compare elo growth dari berbagai macam shell sama hole count.
+- gbs debug. Pake debug py old jg gbs. katanya versionnya corrupt, harus reinstall?
 - setiap projek harus bikin venv baru dengan semua importsnya jadi bikin penuh storage. solution?
 - implementasi sekarang spawn 1 network di masing2 process which is innefficient.
  AKan lebi baik jk pake 1 network untuk semua processes tapi kompleks kyk pake ray ato torch.multiprocessing
-- total sheels in congklak is 98. refactor game logic to whoever collects 50 shells first win the game
 - run on linux to see how much faster
 - hyperparam opt like cpuct and temp (also bikin first few steps pake temp, kemudian argmax)
 - tes sim 50 doang ok g save time? Bs match the strength dengan waktu training yg lebih kurang/kurleb sama? 
-- Harus buat biar bs non alternating moves
-- elo calculation dibuat pararell
+- Harus buat biar bs non alternating moves biar kalo harus skip player, g perlu ganti turn ke player nya
 - kode brantakan cb bagusin
+- elo calculations cb di jadiin multicore
 
 
 INSTALL

@@ -10,9 +10,6 @@ class Congklak:
     def __init__(self):
         self.action_size = 8
         
-    def __repr__(self):
-        return "Congklak"
-        
     def get_initial_state(self):
         return np.array([7, 7, 7, 7, 7, 7, 7, 0, 7, 7, 7, 7, 7, 7, 7, 0, 0])
     
@@ -111,29 +108,23 @@ class Congklak:
             for i in range(self.action_size - 1):
                 if state[i] > 0: 
                     valids[i] = 1
+                    
         return valids
     
     def check_win(self, state, player):    
         if player == 1:
-            return state[OUR_HOME_IDX] > state[ENEMY_HOME_IDX]
-        return state[ENEMY_HOME_IDX] > state[OUR_HOME_IDX]
+            return state[OUR_HOME_IDX] >= 50
+        
+        return state[ENEMY_HOME_IDX] >= 50
     
     def check_draw(self, state):
         return state[OUR_HOME_IDX] == state[ENEMY_HOME_IDX]
     
-    def is_over(self, state):
-        our_sum = np.sum(state[0:7])
-        their_sum = np.sum(state[8:15])
-
-        return our_sum + their_sum == 0
-    
     def get_value_and_terminated(self, state, player):
-        if self.is_over(state):
-            if self.check_win(state, player):
-                return 1, True
-            if self.check_draw(state):
-                return 0, True
-            return -1, True # lost
+        if self.check_win(state, player):
+            return 1, True
+        if self.check_draw(state):
+            return 0, True
         
         return 0, False
     

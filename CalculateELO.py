@@ -1,85 +1,134 @@
 import numpy as np
 import math
 
-from MCTS import MCTS
+from MCTS import MCTSParallel
 from Congklak import Congklak
 
 PLAYER_1_WIN_INDEX = 0
 DRAW_INDEX = 1
 PLAYER_NEG_1_WIN_INDEX = 2
 
-class TrainedAgent:
-    def __init__(self, model, game, args):
-        self.model = model
-        self.game = game
-        self.args = args
-        self.mcts = MCTS(self.game, self.args, self.model)
-
-    def run(self, state):      
-        policy = self.mcts.search(state)
-
-        valid_moves = self.game.get_valid_moves(state)
-        policy *= valid_moves
-        policy /= np.sum(policy)
-
-        action = int(np.argmax(policy))
-
-        return action
-    
-class BeginnerAgent:
+class SPG:
     def __init__(self, game):
-        self.game = game
+        self.state = game.get_initial_state()
+        self.memory = []        # not needed here
+        self.root = None
+        self.node = None
+        self.game_length = 1    # not needed here
 
-    def run(self, state):      
-        policy = [100.0 / self.game.action_size for _ in range(self.game.action_size)]
-        policy = np.asarray(policy)
+def ELO1CompetitivePlay(game, args, currentMCTS, res, player):
+    spGames = [SPG(game) for spg in range(args['num_games_for_elo'] // 2)]
 
-        valid_moves = self.game.get_valid_moves(state)
-        policy *= valid_moves
-        policy /= np.sum(policy)
+    while len(spGames) > 0:
+        states = np.stack([spg.state for spg in spGames])
+        neutral_states = game.change_perspective(states, player)
+        
+        # kalo turn punya player 1 (yg punya network)
+        if player == 1:
+            currentMCTS.search(neutral_states, spGames)
 
-        action = int(np.argmax(policy))
+            for i in range(len(spGames))[::-1]:
+                spg = spGames[i]
+                
+                root_child_visit_count = np.zeros(game.action_size)
+                for child in spg.root.children:
+                    root_child_visit_count[child.action_taken] = child.visit_count
 
-        return action
+                action = int(np.argmax(root_child_visit_count))
+                spg.state = game.get_next_state(spg.state, action, player)
+                value, is_terminal = game.get_value_and_terminated(spg.state, player)
+
+                if is_terminal:
+                    if value == 0:      # if game results in a draw
+                        res[DRAW_INDEX] += 1
+                    elif value == 1:    # if game results in a win
+                        if player == 1:
+                            res[PLAYER_1_WIN_INDEX] += 1
+                        elif player == -1:
+                            res[PLAYER_NEG_1_WIN_INDEX] += 1
+
+                    del spGames[i]
+
+        # kalo turn punya player -1 (yang g punya network)
+        elif player == -1:
+
+            for i in range(len(spGames))[::-1]:
+                spg = spGames[i]
+
+                policy = [100.0 / game.action_size for _ in range(game.action_size)]
+                policy = np.asarray(policy)
+                valid_moves = game.get_valid_moves(neutral_states[i])
+                policy *= valid_moves
+                #policy /= np.sum(policy)  <-- g perlu sih hasilnya bakal sama
+
+                action = int(np.argmax(policy))
+                spg.state = game.get_next_state(spg.state, action, player)
+                value, is_terminal = game.get_value_and_terminated(spg.state, player)
+
+                if is_terminal:
+                    if value == 0:      # if game results in a draw
+                        res[DRAW_INDEX] += 1
+                    elif value == 1:    # if game results in a win
+                        if player == 1:
+                            res[PLAYER_1_WIN_INDEX] += 1
+                        elif player == -1:
+                            res[PLAYER_NEG_1_WIN_INDEX] += 1
+
+                    del spGames[i]
+        
+                
+        player = game.get_opponent(player)
+
+def ELO2CompetitivePlay(game, args, prevMCTS, currentMCTS, res, player):
+    spGames = [SPG(game) for spg in range(args['num_games_for_elo'] // 2)]
+
+    while len(spGames) > 0:
+        states = np.stack([spg.state for spg in spGames])
+        neutral_states = game.change_perspective(states, player)
+        
+        if player == 1:
+            currentMCTS.search(neutral_states, spGames)
+        elif player == -1:
+            prevMCTS.search(neutral_states, spGames)
+        
+        for i in range(len(spGames))[::-1]:
+            spg = spGames[i]
+            
+            root_child_visit_count = np.zeros(game.action_size)
+            for child in spg.root.children:
+                root_child_visit_count[child.action_taken] = child.visit_count
+
+            action = int(np.argmax(root_child_visit_count))
+            spg.state = game.get_next_state(spg.state, action, player)
+            value, is_terminal = game.get_value_and_terminated(spg.state, player)
+
+            if is_terminal:
+                if value == 0:      # if game results in a draw
+                    res[DRAW_INDEX] += 1
+                elif value == 1:    # if game results in a win
+                    if player == 1:
+                        res[PLAYER_1_WIN_INDEX] += 1
+                    elif player == -1:
+                        res[PLAYER_NEG_1_WIN_INDEX] += 1
+
+                del spGames[i]
+                
+        player = game.get_opponent(player)
 
 # this method is only used after the first iteration of training
 # beginner agent will sample  actions from a uniform distribution, its elo is 0
-def calculateELO1(currentModel, args):   
+def calculateELO1(currentModel, args):
+    game = Congklak()
+    currentMCTS = MCTSParallel(game, args, currentModel) 
+
+    # player -1 win count not needed here
     res = [0,0,0]
 
-    for _ in range(args['num_games_for_elo']):
-        player = 1 if np.random.random() < 0.5 else -1
-        game = Congklak()
-        state = game.get_initial_state()
-
-        player1 = TrainedAgent(currentModel, game, args)
-        player2 = BeginnerAgent(game)
-
-        while True:
-            neutral_state = game.change_perspective(state, player)
-            action = player1.run(neutral_state) if player == 1 else player2.run(neutral_state)
-            state = game.get_next_state(state, action, player)
-
-            value, is_terminal = game.get_value_and_terminated(state, player)
-
-            if is_terminal:
-                if value == 1:
-                    if player == 1:
-                        res[PLAYER_1_WIN_INDEX] += 1
-                    else:
-                        res[PLAYER_NEG_1_WIN_INDEX] += 1
-                elif value == -1:
-                    if player == 1:
-                        res[PLAYER_NEG_1_WIN_INDEX] += 1
-                    else:
-                        res[PLAYER_1_WIN_INDEX] += 1
-                else:
-                    res[DRAW_INDEX] += 1
-
-                break
-
-            player = game.get_opponent(player)
-
+    # setengan competitive playnya diawali dengan player 1, sisanya -1
+    ELO1CompetitivePlay(game, args, currentMCTS, res, player=1)
+    ELO1CompetitivePlay(game, args, currentMCTS, res, player=-1)
+    
+    # tally results and calculate elo
     player1_win_count = res[PLAYER_1_WIN_INDEX]
     player1_draw_count = res[DRAW_INDEX]
 
@@ -94,42 +143,19 @@ def calculateELO1(currentModel, args):
     return currentModelElo
 
 # this method used to calculate elo after the second iteration of training and upwards
-def calculateELO2(prevModel, prevModelElo, currentModel, args):   
-    res = [0,0,0]
+def calculateELO2(prevModel, prevModelElo, currentModel, args): 
+    game = Congklak()
+    prevMCTS = MCTSParallel(game, args, prevModel)
+    currentMCTS = MCTSParallel(game, args, currentModel)
 
-    for _ in range(args['num_games_for_elo']):
-        player = 1 if np.random.random() < 0.5 else -1
-        game = Congklak()
-        state = game.get_initial_state()
+    # player -1 win count not needed here
+    res = [0,0,0]       
 
-        player1 = TrainedAgent(currentModel, game, args)
-        player2 = TrainedAgent(prevModel, game, args)
-
-        while True:
-            neutral_state = game.change_perspective(state, player)
-            action = player1.run(neutral_state) if player == 1 else player2.run(neutral_state)
-            state = game.get_next_state(state, action, player)
-
-            value, is_terminal = game.get_value_and_terminated(state, player)
-
-            if is_terminal:
-                if value == 1:
-                    if player == 1:
-                        res[PLAYER_1_WIN_INDEX] += 1
-                    else:
-                        res[PLAYER_NEG_1_WIN_INDEX] += 1
-                elif value == -1:
-                    if player == 1:
-                        res[PLAYER_NEG_1_WIN_INDEX] += 1
-                    else:
-                        res[PLAYER_1_WIN_INDEX] += 1
-                else:
-                    res[DRAW_INDEX] += 1
-
-                break
-
-            player = game.get_opponent(player)
-
+    # setengan competitive playnya diawali dengan player 1, sisanya -1
+    ELO2CompetitivePlay(game, args, prevMCTS, currentMCTS, res, player=1)
+    ELO2CompetitivePlay(game, args, prevMCTS, currentMCTS, res, player=-1)
+    
+    # tally results and calculate elo
     player1_win_count = res[PLAYER_1_WIN_INDEX]
     player1_draw_count = res[DRAW_INDEX]
 

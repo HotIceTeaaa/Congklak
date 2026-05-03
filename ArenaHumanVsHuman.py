@@ -249,12 +249,7 @@ for _ in range(args['num_arena_fights']):
                     res[0] += 1
                 else:
                     res[2] += 1
-            elif value == -1:
-                if player == 1:
-                    res[2] += 1
-                else:
-                    res[0] += 1
-            else:
+            elif value == 0:
                 res[1] += 1
 
             break
