@@ -1,0 +1,389 @@
+import numpy as np 
+import torch
+import torch.nn.functional as F
+from multiprocessing import Queue, Process
+import random
+import os
+import time
+from torch.utils.tensorboard import SummaryWriter
+from tqdm import trange
+
+from CalculateELO import calculateELO1, calculateELO2
+from Congklak import Congklak
+from Network import ResNet
+from MCTS import MCTSParallel
+
+torch.manual_seed(0)
+
+PLAYER_1_WIN_INDEX = 0
+DRAW_INDEX = 1
+PLAYER_NEG_1_WIN_INDEX = 2
+
+def get_unique_filename(directory, base_name, extension=None):
+    """
+    Generate a unique filename by appending HHMMSS timestamp if file exists
+    """
+    # Construct the full path
+    if extension is not None:
+        full_path = os.path.join(directory, f"{base_name}.{extension}")
+    else:
+        full_path = os.path.join(directory, base_name)
+    
+    # Check if file exists
+    if os.path.exists(full_path):
+        # Get current time in HHMMSS format
+        timestamp = time.strftime("%H%M%S")
+
+        # Create new filename with timestamp
+        new_base_name = f"{base_name}_{timestamp}"
+
+        if extension is not None:
+            new_full_path = os.path.join(directory, f"{new_base_name}.{extension}")
+        else:
+            new_full_path = os.path.join(directory, new_base_name)
+
+        return new_full_path
+    else:
+        return full_path
+
+class SPG:
+    def __init__(self, game):
+        self.state = game.get_initial_state()
+        self.memory = []
+        self.root = None
+        self.node = None
+        self.game_length = 1
+
+class AlphaZeroParallel:
+    def __init__(self, network, optimizer, game, args):
+        self.network = network
+        self.optimizer = optimizer
+        self.game = game
+        self.args = args
+        self.mcts = MCTSParallel(game, args, network)
+
+    def learn(self):
+        # setup writer jangan di __init__ krn kalo pake mp objecknya harus di pickle, writer gbs di pickle, jadinya error
+        str = f"{args['run_name']}_gamesPerIter={args['num_total_games']}_parallel_games={args['num_parallel_games']}_cpu={args['num_cpu_cores']}_num_simulation={args['num_searches']}_epoch={args['num_epochs']}_lr=0.001_cpuct={args['cpuct']}_temp={args['temperature']}_dir_alpha={args['dirichlet_alpha']}_dir_eps={args['dirichlet_epsilon']}_batch_size={args['batch_size']}"
+        writerFileName = get_unique_filename(f"runs", str)
+        writer = SummaryWriter(writerFileName)
+
+        for iteration in trange(self.args['num_iterations']):
+            start = time.perf_counter()
+
+            prevModelElo = 0
+            all_policy_losses = []
+            all_value_losses = []
+            all_losses = []
+            all_entropies = []
+            all_network_values = []
+            all_game_lengths = []
+            all_game_results = np.array([0, 0, 0])
+
+            # Path to load weights in each process
+            if iteration == 0:
+                network_path = None
+            else:
+                network_path = f"model_weights\{args['run_name']}\Iter{iteration - 1}.pt"
+
+            processes = []
+            queue = Queue()
+            for worker_id in range(self.args['num_cpu_cores']):
+                p = Process(target=self.self_play_worker, args=(network_path, self.game.__class__, self.args, queue))
+                processes.append(p)
+                p.start()
+
+            # Collect memory from all workers
+            all_memory = []
+            for _ in processes:
+                memory, game_lengths, game_results = queue.get()
+
+                all_memory.extend(memory)
+                all_game_lengths.extend(game_lengths)
+                all_game_results = all_game_results + game_results
+
+            for p in processes:
+                p.join()
+
+            # Train on the aggregated memory (on main GPU)
+            self.network.train()
+            for epoch in range(self.args['num_epochs']):
+                policy_losses, value_losses, losses, entropies, network_values = self.train(all_memory)
+
+                all_policy_losses.append(policy_losses)
+                all_value_losses.append(value_losses)
+                all_losses.append(losses)
+                all_entropies.append(entropies)
+                all_network_values.append(network_values)
+
+            end = time.perf_counter()
+            mins = (end - start) / 60
+
+            # Save network checkpoint
+            torch.save(self.network.state_dict(), f"model_weights\{args['run_name']}\Iter{iteration}.pt")
+            torch.save(self.optimizer.state_dict(), f"optimizer_weights\{args['run_name']}\Iter{iteration}.pt")
+
+            # calculate current model elo
+            self.network.eval()
+
+            if iteration == 0:
+                elo = calculateELO1(self.network, self.args)
+            else:
+                device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+                prevModelPath = f"model_weights\{args['run_name']}\Iter{iteration - 1}.pt"
+
+                prevModel = ResNet(game, 9, 128, device)
+                prevModel.load_state_dict(torch.load(prevModelPath, map_location=device))
+                prevModel.eval()
+
+                elo = calculateELO2(prevModel, prevModelElo, self.network, self.args)
+
+            prevModelElo = elo
+
+            # logging
+            writer.add_scalar('Loss/Avg_Policy', np.mean(all_policy_losses), iteration)
+            writer.add_scalar('Loss/Avg_Value', np.mean(all_value_losses), iteration)
+            writer.add_scalar('Loss/Avg_Total_Loss', np.mean(all_losses), iteration)
+            writer.add_scalar('Networks/Avg_Entropy', np.mean(all_entropies), iteration)
+            writer.add_histogram('Networks/Value_Predictions', np.asarray(all_network_values), iteration)
+            writer.add_scalar('Selfplay/Avg_Game_Length', np.mean(all_game_lengths), iteration)
+            writer.add_scalar('Selfplay/Elo', elo, iteration)
+
+            # normalize then turn into percents
+            all_game_results = all_game_results / np.sum(all_game_results) * 100        
+            writer.add_scalar('Selfplay/Player_1_Win%', all_game_results[PLAYER_1_WIN_INDEX], iteration)
+            writer.add_scalar('Selfplay/Player_-1_Win%', all_game_results[PLAYER_NEG_1_WIN_INDEX], iteration)
+            writer.add_scalar('Selfplay/Draw%', all_game_results[DRAW_INDEX], iteration)
+
+            """
+            # everything below is for logging
+            print(f"=========================Iteration {iteration}===========================")
+            print(f'Time taken: {mins:.1f} mins')
+            print(f'Avg policy loss: {np.mean(all_policy_losses):.4f}')
+            print(f'Avg value loss: {np.mean(all_value_losses):.4f}')
+            print(f'Avg total loss: {np.mean(all_losses):.4f}')
+            print(f'Avg entropy: {np.mean(all_entropies):.4f}')
+            print()
+
+            all_game_results = all_game_results / np.sum(all_game_results) * 100 
+            print(f'Avg game length: {np.mean(all_game_lengths):.2f}')
+            print(f'player 1 win: {all_game_results[PLAYER_1_WIN_INDEX]:.0f}%')
+            print(f'player -1 win: {all_game_results[PLAYER_NEG_1_WIN_INDEX]:.0f}%')
+            print(f'draw: {all_game_results[DRAW_INDEX]:.0f}%')
+            print()
+            """
+
+        # After the loop, before the script naturally ends:
+        writer.flush()
+        writer.close()
+        time.sleep(1)   # just to be safe
+
+    def self_play_worker(self, network_path, game_class, args, queue):
+        # Recreate game and network on this worker's GPU
+        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        game = game_class()
+        network = ResNet(game, 9, 128, device)
+        if network_path != None:
+            network.load_state_dict(torch.load(network_path, map_location=device))
+        network.eval()
+
+        optimizer = None   # not needed for self‑play
+        alphaZero = AlphaZeroParallel(network, optimizer, game, args)
+
+        memory = []
+        game_lengths = []
+        game_results = np.array([0, 0, 0])
+        
+        return_memory, return_game_lengths, return_game_results = alphaZero.selfPlay()
+            
+        memory.extend(return_memory)
+        game_lengths.extend(return_game_lengths)
+        game_results = game_results + return_game_results
+
+        queue.put([memory, game_lengths, game_results])
+        
+    def selfPlay(self):
+        return_memory = []
+        return_game_lengths = []
+        return_game_results = np.array([0, 0, 0])
+
+        player = 1 if np.random.random() < 0.5 else -1      # 50-50 chance of starting with player 1 or -1
+        spGames = [SPG(self.game) for spg in range(self.args['num_parallel_games'])]
+        
+        while len(spGames) > 0:
+            states = np.stack([spg.state for spg in spGames])
+            neutral_states = self.game.change_perspective(states, player)
+            
+            self.mcts.search(neutral_states, spGames)
+            
+            for i in range(len(spGames))[::-1]:
+                spg = spGames[i]
+                
+                action_probs = np.zeros(self.game.action_size)
+                for child in spg.root.children:
+                    action_probs[child.action_taken] = child.visit_count
+                action_probs /= np.sum(action_probs)
+
+                spg.memory.append((spg.root.state, action_probs, player))
+
+                temperature_action_probs = action_probs ** (1 / self.args['temperature'])
+                temperature_action_probs /= np.sum(temperature_action_probs) # Divide temperature_action_probs with its sum in case of an error
+                action = np.random.choice(self.game.action_size, p=temperature_action_probs)
+
+                spg.state = self.game.get_next_state(spg.state, action, player)
+                spg.game_length += 1
+
+                value, is_terminal = self.game.get_value_and_terminated(spg.state, player)
+
+                if is_terminal:
+                    for hist_neutral_state, hist_action_probs, hist_player in spg.memory:
+                        hist_outcome = value if hist_player == player else self.game.get_opponent_value(value)
+                        return_memory.append((
+                            self.game.get_encoded_state(hist_neutral_state),
+                            hist_action_probs,
+                            hist_outcome
+                        ))
+                    
+                    """unsure if this is correct"""
+                    if value == 0:      # if game results in a draw
+                        return_game_results[DRAW_INDEX] += 1
+                    elif value == 1:    # if game results in a win
+                        if player == 1:
+                            return_game_results[PLAYER_1_WIN_INDEX] += 1
+                        elif player == -1:
+                            return_game_results[PLAYER_NEG_1_WIN_INDEX] += 1
+                    elif value == -1:   # if game results in a lost
+                        if player == 1:
+                            return_game_results[PLAYER_NEG_1_WIN_INDEX] += 1
+                        elif player == -1:
+                            return_game_results[PLAYER_1_WIN_INDEX] += 1
+
+                    return_game_lengths.append(spg.game_length)
+
+                    del spGames[i]
+                    
+            player = self.game.get_opponent(player)
+            
+        return return_memory, return_game_lengths, return_game_results
+                
+    def train(self, memory):
+        policy_losses = []
+        value_losses = []
+        losses = []
+        entropies = []
+        network_values = []
+
+        random.shuffle(memory)
+
+        for batchIdx in range(0, len(memory), self.args['batch_size']):
+            sample = memory[batchIdx:min(len(memory) - 1, batchIdx + self.args['batch_size'])] # Change to memory[batchIdx:batchIdx+self.args['batch_size']] in case of an error
+            
+            if len(sample) < self.args['batch_size']:
+                continue
+
+            states, policy_targets, value_targets = zip(*sample)
+            states, policy_targets, value_targets = np.array(states), np.array(policy_targets), np.array(value_targets).reshape(-1, 1)
+            
+            states = torch.tensor(states, dtype=torch.float32, device=self.network.device)
+            policy_targets = torch.tensor(policy_targets, dtype=torch.float32, device=self.network.device)
+            value_targets = torch.tensor(value_targets, dtype=torch.float32, device=self.network.device)
+            
+            out_policies, out_values = self.network(states)
+            
+            policy_loss = F.cross_entropy(out_policies, policy_targets)
+            value_loss = F.mse_loss(out_values, value_targets)
+            loss = policy_loss + value_loss
+            
+            self.optimizer.zero_grad()
+            loss.backward()
+            self.optimizer.step()
+
+            # Everything below is for logging
+            with torch.no_grad():
+                probs = F.softmax(out_policies, dim=1)
+                entropy = -(probs * torch.log(probs + 1e-8)).sum(dim=1).mean().item()
+
+            policy_losses.append(policy_loss.item())
+            value_losses.append(value_loss.item())
+            losses.append(loss.item())
+            entropies.append(entropy)
+
+            #bikin out_values jadi standard python list dulu
+            out_values = out_values.detach().cpu().flatten().tolist()
+            network_values.append(out_values)  
+
+        return policy_losses, value_losses, losses, entropies, network_values
+
+
+if __name__ == '__main__':
+    game = Congklak()
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Using: {device}")
+    network = ResNet(game, 9, 128, device)
+    optimizer = torch.optim.Adam(network.parameters(), lr=0.001, weight_decay=0.0001)
+
+    args = {
+        'run_name': "Baseline",
+        'num_searches': 600,        # 600
+        'num_iterations': 30,        # 8 
+        'num_total_games': 500, # 500
+        'num_parallel_games': 125,  # 125
+        'num_cpu_cores': 4, #4
+        'num_games_for_elo': 100,   # 100
+        'num_epochs': 4,
+        'batch_size': 128, #128
+        'cpuct': 2,
+        'temperature': 1.25,
+        'dirichlet_epsilon': 0.25,
+        'dirichlet_alpha': 0.3
+    }
+
+    os.makedirs(f"model_weights/{args['run_name']}", exist_ok=True)
+    os.makedirs(f"optimizer_weights/{args['run_name']}", exist_ok=True)
+
+    alphaZero = AlphaZeroParallel(network, optimizer, game, args)
+    alphaZero.learn()
+
+
+"""
+
+tensorboard --logdir=runs
+http://localhost:6006/
+
+Notes:
+- for more accurate elos, increase num_games_for_elo
+- congklak without MP blom sama dengan congklak with MP
+- state is not properly represented for nn
+- added 50-50 chance of starting with player 1 or -1
+- skip index gbs diganti jadi variable di class Congklak krn networknya harus blajar kalo ad angka 1 di skip index actionnya harus 7 (skip).
+- sebelom muzero, review cat flow. cat flow mungkin udh g valid lagi krn beberapa kode udh di ganti.
+- for tictactoe and connect4 in the alphazero from scratch video, check for lost isnt implemented bcs you cannot lose on your turn (kecuali pas nanti klo udh di refactor jadi first to 50)
+- added temperature_action_probs /= np.sum(temperature_action_probs) to prevent ValueError: probabilities do not sum to 1
+- get_value_and_terminated() argument action diganti player. inputnya tetep sama 
+- biar gampang, get next state() selalu expect state dari prespective player == 1. Kalo argumen playernya == -1, di change prespective di awal dan sebelom return
+
+Run results:
+- g draw krn susah untuk draw, draw kan harus 49-49, kebanyakan game berakhir dengan poin selain itu.
+
+todo:
+- setiap projek harus bikin venv baru dengan semua importsnya jadi bikin penuh storage. solution?
+- implementasi sekarang spawn 1 network di masing2 process which is innefficient.
+ AKan lebi baik jk pake 1 network untuk semua processes tapi kompleks kyk pake ray ato torch.multiprocessing
+- total sheels in congklak is 98. refactor game logic to whoever collects 50 shells first win the game
+- run on linux to see how much faster
+- hyperparam opt like cpuct and temp (also bikin first few steps pake temp, kemudian argmax)
+- tes sim 50 doang ok g save time? Bs match the strength dengan waktu training yg lebih kurang/kurleb sama? 
+- Harus buat biar bs non alternating moves
+- elo calculation dibuat pararell
+- kode brantakan cb bagusin
+
+
+INSTALL
+venv 3.6.8
+CUDA 11.3.r11.3/compiler.29920130_0
+
+pip install numpy 
+pip install tensorboard
+pip install torch==1.10.2+cu113 torchvision==0.11.2+cu113 torchaudio==0.10.2+cu113 -f https://download.pytorch.org/whl/torch_stable.html
+pip install tqdm
+"""

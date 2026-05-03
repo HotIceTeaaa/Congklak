@@ -1,0 +1,146 @@
+import numpy as np
+import math
+
+from MCTS import MCTS
+from Congklak import Congklak
+
+PLAYER_1_WIN_INDEX = 0
+DRAW_INDEX = 1
+PLAYER_NEG_1_WIN_INDEX = 2
+
+class TrainedAgent:
+    def __init__(self, model, game, args):
+        self.model = model
+        self.game = game
+        self.args = args
+        self.mcts = MCTS(self.game, self.args, self.model)
+
+    def run(self, state):      
+        policy = self.mcts.search(state)
+
+        valid_moves = self.game.get_valid_moves(state)
+        policy *= valid_moves
+        policy /= np.sum(policy)
+
+        action = int(np.argmax(policy))
+
+        return action
+    
+class BeginnerAgent:
+    def __init__(self, game):
+        self.game = game
+
+    def run(self, state):      
+        policy = [100.0 / self.game.action_size for _ in range(self.game.action_size)]
+        policy = np.asarray(policy)
+
+        valid_moves = self.game.get_valid_moves(state)
+        policy *= valid_moves
+        policy /= np.sum(policy)
+
+        action = int(np.argmax(policy))
+
+        return action
+
+# this method is only used after the first iteration of training
+# beginner agent will sample  actions from a uniform distribution, its elo is 0
+def calculateELO1(currentModel, args):   
+    res = [0,0,0]
+
+    for _ in range(args['num_games_for_elo']):
+        player = 1 if np.random.random() < 0.5 else -1
+        game = Congklak()
+        state = game.get_initial_state()
+
+        player1 = TrainedAgent(currentModel, game, args)
+        player2 = BeginnerAgent(game)
+
+        while True:
+            neutral_state = game.change_perspective(state, player)
+            action = player1.run(neutral_state) if player == 1 else player2.run(neutral_state)
+            state = game.get_next_state(state, action, player)
+
+            value, is_terminal = game.get_value_and_terminated(state, player)
+
+            if is_terminal:
+                if value == 1:
+                    if player == 1:
+                        res[PLAYER_1_WIN_INDEX] += 1
+                    else:
+                        res[PLAYER_NEG_1_WIN_INDEX] += 1
+                elif value == -1:
+                    if player == 1:
+                        res[PLAYER_NEG_1_WIN_INDEX] += 1
+                    else:
+                        res[PLAYER_1_WIN_INDEX] += 1
+                else:
+                    res[DRAW_INDEX] += 1
+
+                break
+
+            player = game.get_opponent(player)
+
+    player1_win_count = res[PLAYER_1_WIN_INDEX]
+    player1_draw_count = res[DRAW_INDEX]
+
+    score = (player1_win_count + 0.5 * player1_draw_count) / args['num_games_for_elo']
+
+    # prevents devided by 0, score is recomputed using heuristics
+    if score == 1.0:
+        score = (player1_win_count + 0.5 + 0.5 * player1_draw_count) / (args['num_games_for_elo'] + 1)
+
+    currentModelElo = 400 * math.log(score / (1 - score), 10)
+
+    return currentModelElo
+
+# this method used to calculate elo after the second iteration of training and upwards
+def calculateELO2(prevModel, prevModelElo, currentModel, args):   
+    res = [0,0,0]
+
+    for _ in range(args['num_games_for_elo']):
+        player = 1 if np.random.random() < 0.5 else -1
+        game = Congklak()
+        state = game.get_initial_state()
+
+        player1 = TrainedAgent(currentModel, game, args)
+        player2 = TrainedAgent(prevModel, game, args)
+
+        while True:
+            neutral_state = game.change_perspective(state, player)
+            action = player1.run(neutral_state) if player == 1 else player2.run(neutral_state)
+            state = game.get_next_state(state, action, player)
+
+            value, is_terminal = game.get_value_and_terminated(state, player)
+
+            if is_terminal:
+                if value == 1:
+                    if player == 1:
+                        res[PLAYER_1_WIN_INDEX] += 1
+                    else:
+                        res[PLAYER_NEG_1_WIN_INDEX] += 1
+                elif value == -1:
+                    if player == 1:
+                        res[PLAYER_NEG_1_WIN_INDEX] += 1
+                    else:
+                        res[PLAYER_1_WIN_INDEX] += 1
+                else:
+                    res[DRAW_INDEX] += 1
+
+                break
+
+            player = game.get_opponent(player)
+
+    player1_win_count = res[PLAYER_1_WIN_INDEX]
+    player1_draw_count = res[DRAW_INDEX]
+
+    score = (player1_win_count + 0.5 * player1_draw_count) / args['num_games_for_elo']
+
+    # prevents devided by 0, score is recomputed using heuristics
+    if score == 1.0:
+        score = (player1_win_count + 0.5 + 0.5 * player1_draw_count) / (args['num_games_for_elo'] + 1)
+
+    currentModelElo = prevModelElo + 400 * math.log(score / (1 - score), 10)
+
+    return currentModelElo
+
+
