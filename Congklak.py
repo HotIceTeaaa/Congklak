@@ -1,17 +1,30 @@
 import numpy as np 
 
-SKIP_INDEX = 16
-SKIP_ACTION = 7
-ENEMY_HOME_IDX = 15
-OUR_HOME_IDX = 7
-
-
 class Congklak:
-    def __init__(self):
-        self.action_size = 8
+    def __init__(self, holeCount=7, seedCount=7):
+        self.holeCount = holeCount         # jumlah lubang di satu sisi
+        self.seedCount = seedCount
+
+        self.action_size = holeCount + 1    # +1 krn perlu skip action
+        self.skipAction = holeCount
+
+        self.ourTeritory = [i for i in range(holeCount)]        # territory ini tanpa homenya
+        self.theirTeritory = [holeCount + 1 + i for i in range(holeCount)]      # territory ini tanpa homenya
+
+        self.skipIndex = 2 * (holeCount + 1)
+        self.ourHomeIndex = holeCount
+        self.enemyHomeIndex = 2 * holeCount + 1
+
+        self.minuend = 2 * holeCount
+
+        self.drawAmount = self.seedCount * self.holeCount
+        self.winTreshold = self.drawAmount + 1
+
+        self.rollAmount = holeCount + 1
         
     def get_initial_state(self):
-        return np.array([7, 7, 7, 7, 7, 7, 7, 0, 7, 7, 7, 7, 7, 7, 7, 0, 0])
+        list = [self.seedCount for _ in range(self.holeCount)] + [0] + [self.seedCount for _ in range(self.holeCount)] + [0, 0]
+        return np.array([list])
     
     def get_next_state(self, state, action, player):
         """
@@ -24,19 +37,19 @@ class Congklak:
         if player == -1:
             state = self.change_perspective(state, player=-1)
 
-        skip_status = bool(state[SKIP_INDEX])
+        skip_status = bool(state[self.skipIndex])
         # IF their action is to skip their turn
-        if action == SKIP_ACTION:   
+        if action == self.skipAction:   
             # if the sum of shells > 0 OR skip status in state is False, then player cannot skip
-            our_sum = np.sum(state[0:7])
+            our_sum = np.sum(state[self.ourTeritory])
             assert our_sum == 0 or skip_status, "Cant skip, still have a valid move"
 
             # edge case: if enemy doesnt have shells to move
-            their_sum = np.sum(state[8:15])
+            their_sum = np.sum(state[self.theirTeritory])
             if their_sum == 0:
-                state[SKIP_INDEX] = 1   # skip index stays 1, meaning the enemy (next to move) will be skipped
+                state[self.skipIndex] = 1   # skip index stays 1, meaning the enemy (next to move) will be skipped
             else:
-                state[SKIP_INDEX] = 0   # current player has been skipped, skip index set to 0
+                state[self.skipIndex] = 0   # current player has been skipped, skip index set to 0
 
             # flip the board again to return to its original prespective before returning
             if player == -1:
@@ -57,15 +70,15 @@ class Congklak:
                 for i in range(shells_left):
                     board_idx += 1              # pointing towards the next cell
 
-                    if board_idx == ENEMY_HOME_IDX:               
+                    if board_idx == self.enemyHomeIndex:               
                         board_idx += 1     
-                    if board_idx == SKIP_INDEX:              # if next idx is 16 (oob)
+                    if board_idx == self.skipIndex:              # if next idx is the skip index (oob)
                         board_idx = 0                    # wrap back to idx 0
 
                     state[board_idx] += 1          # deposit one shell
                     
-                if board_idx == OUR_HOME_IDX:       
-                    state[SKIP_INDEX] = 1        # next player's turn will be skipped
+                if board_idx == self.ourHomeIndex:       
+                    state[self.skipIndex] = 1        # next player's turn will be skipped
 
                     # flip the board again to return to its original prespective before returning
                     if player == -1:
@@ -74,19 +87,19 @@ class Congklak:
                     return state
 
                 if state[board_idx] == 1:        # if the last cell we already deposited a shell into (the cell we landed on) is empty (now 1)
-                    if board_idx in [0, 1, 2, 3, 4, 5, 6] and state[14 - board_idx] > 0:       # if landed on our territory AND there are shells from enemy territory
-                        total_shells = state[board_idx] + state[14 - board_idx]    
-                        state[OUR_HOME_IDX] += total_shells     
+                    if board_idx in self.ourTeritory and state[self.minuend - board_idx] > 0:       # if landed on our territory AND there are shells from enemy territory
+                        total_shells = state[board_idx] + state[self.minuend - board_idx]    
+                        state[self.ourHomeIndex] += total_shells     
                         state[board_idx] = 0           
-                        state[14 - board_idx] = 0
+                        state[self.minuend - board_idx] = 0
 
                     # if landed on our territory but shells from enemy territory is empty, we end turn 
                     # if landed on enemy territory we do nothing, end turn
 
                     # edge case: if enemy doesnt have shells to move
-                    their_sum = np.sum(state[8:15])
+                    their_sum = np.sum(state[self.theirTeritory])
                     if their_sum == 0:
-                        state[SKIP_INDEX] = 1   # set skip index to 1, meaning the enemy (next to move) will be skipped
+                        state[self.skipIndex] = 1   # set skip index to 1, meaning the enemy (next to move) will be skipped
 
                     # flip the board again to return to its original prespective before returning
                     if player == -1:
@@ -101,8 +114,8 @@ class Congklak:
     def get_valid_moves(self, state):
         valids = np.zeros(self.action_size)
         
-        if state[SKIP_INDEX] == 1:
-            valids[SKIP_ACTION] = 1
+        if state[self.skipIndex] == 1:
+            valids[self.skipAction] = 1
         else:
             # self.action_size - 1 because skip action already accounted for
             for i in range(self.action_size - 1):
@@ -113,12 +126,12 @@ class Congklak:
     
     def check_win(self, state, player):    
         if player == 1:
-            return state[OUR_HOME_IDX] >= 50
+            return state[self.ourHomeIndex] >= self.winTreshold
         
-        return state[ENEMY_HOME_IDX] >= 50
+        return state[self.enemyHomeIndex] >= self.winTreshold
     
     def check_draw(self, state):
-        return state[OUR_HOME_IDX] == state[ENEMY_HOME_IDX] and state[OUR_HOME_IDX] == 49
+        return state[self.ourHomeIndex] == state[self.enemyHomeIndex] and state[self.ourHomeIndex] == self.drawAmount
     
     def get_value_and_terminated(self, state, player):
         if self.check_win(state, player):
@@ -138,14 +151,14 @@ class Congklak:
         if player == -1:
             # sometimes the state are sent in batches (for data parallelism) sometimes its not
             if len(state.shape) == 1:
-                skip = np.array([state[SKIP_INDEX]])
-                new_state = state[:SKIP_INDEX]
-                new_state = np.roll(new_state, 8)
+                skip = np.array([state[self.skipIndex]])
+                new_state = state[:self.skipIndex]
+                new_state = np.roll(new_state, self.rollAmount)
                 new_state = np.append(new_state, skip)
             else:
                 skip = state[:, -1:]     
                 new_state = state[:, :-1]          
-                new_state = np.roll(new_state, 8, axis=1)
+                new_state = np.roll(new_state, self.rollAmount, axis=1)
                 new_state = np.concatenate((new_state, skip), axis=1)
 
             return new_state
@@ -157,19 +170,19 @@ class Congklak:
         return state.astype(np.float32)
     
     def toTerminal(self, state):
-        ourTerritory = state[0:OUR_HOME_IDX]
-        ourHome = state[OUR_HOME_IDX]
-        theirTerritory = state[8:15]
-        theirHome = state[15]
-        skipIndicator = state[SKIP_INDEX]
+        ourTerritory = state[0:self.ourHomeIndex]
+        ourHome = state[self.ourHomeIndex]
+        theirTerritory = state[self.holeCount + 1:self.enemyHomeIndex]
+        theirHome = state[self.enemyHomeIndex]
+        skipIndicator = state[self.skipIndex]
         
         ourTerritory = ourTerritory[::-1]
-        ourTerritory = '   '.join(str(x) for x in ourTerritory)
+        ourTerritory = '    '.join(str(x) for x in ourTerritory)
         ourHome = str(ourHome)
-        theirTerritory = '   '.join(str(x) for x in theirTerritory)
+        theirTerritory = '    '.join(str(x) for x in theirTerritory)
         theirHome = str(theirHome)
         skipIndicator = str(skipIndicator)
-        indexHelper = "6   5   4   3   2   1   0"
+        indexHelper = '    '.join([str(x) for x in self.holeCount][::-1])
 
         print(f"{theirTerritory:^40}")
         print(f"{ourHome:<20}{theirHome:>20}")
