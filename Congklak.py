@@ -24,7 +24,7 @@ class Congklak:
         
     def get_initial_state(self):
         list = [self.seedCount for _ in range(self.holeCount)] + [0] + [self.seedCount for _ in range(self.holeCount)] + [0, 0]
-        return np.array([list])
+        return np.array(list)
     
     def get_next_state(self, state, action, player):
         """
