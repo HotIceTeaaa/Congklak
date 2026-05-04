@@ -131,8 +131,7 @@ def ELO2CompetitivePlay(game, args, prevMCTS, currentMCTS, res, res2, initPlayer
 
 # this method is only used after the first iteration of training
 # beginner agent will sample  actions from a uniform distribution, its elo is 0
-def calculateELO1(currentModel, args):
-    game = Congklak()
+def calculateELO1(currentModel, game, args):
     currentMCTS = MCTSParallel(game, args, currentModel) 
 
     # player -1 win count not needed here
@@ -158,8 +157,7 @@ def calculateELO1(currentModel, args):
     return currentModelElo, res2
 
 # this method used to calculate elo after the second iteration of training and upwards
-def calculateELO2(prevModel, prevModelElo, currentModel, args): 
-    game = Congklak()
+def calculateELO2(prevModel, prevModelElo, currentModel, game, args): 
     prevMCTS = MCTSParallel(game, args, prevModel)
     currentMCTS = MCTSParallel(game, args, currentModel)
 

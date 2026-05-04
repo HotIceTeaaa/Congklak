@@ -76,7 +76,6 @@ class AlphaZeroParallel:
         prevModelElo = 0
 
         for iteration in trange(self.args['num_iterations']):
-            start = time.perf_counter()
 
             all_policy_losses = []
             all_value_losses = []
@@ -122,9 +121,6 @@ class AlphaZeroParallel:
                 all_entropies.append(entropies)
                 all_network_values.append(network_values)
 
-            end = time.perf_counter()
-            mins = (end - start) / 60
-
             # Save network checkpoint
             torch.save(self.network.state_dict(), f"model_weights\{args['run_name']}\Iter{iteration}.pt")
             torch.save(self.optimizer.state_dict(), f"optimizer_weights\{args['run_name']}\Iter{iteration}.pt")
@@ -133,7 +129,7 @@ class AlphaZeroParallel:
             self.network.eval()
 
             if iteration == 0:
-                elo, res2 = calculateELO1(self.network, self.args)
+                elo, res2 = calculateELO1(self.network, self.game, self.args)
                 startFirstThenWinCount = res2[0]
             else:
                 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -143,7 +139,7 @@ class AlphaZeroParallel:
                 prevModel.load_state_dict(torch.load(prevModelPath, map_location=device))
                 prevModel.eval()
 
-                elo, res2 = calculateELO2(prevModel, prevModelElo, self.network, self.args)
+                elo, res2 = calculateELO2(prevModel, prevModelElo, self.network, self.game, self.args)
                 startFirstThenWinCount = res2[0]
 
             prevModelElo = elo
@@ -164,24 +160,6 @@ class AlphaZeroParallel:
             writer.add_scalar('Selfplay/Player_1_Win%', all_game_results[PLAYER_1_WIN_INDEX], iteration)
             writer.add_scalar('Selfplay/Player_-1_Win%', all_game_results[PLAYER_NEG_1_WIN_INDEX], iteration)
             writer.add_scalar('Selfplay/Draw%', all_game_results[DRAW_INDEX], iteration)
-
-            """
-            # everything below is for logging
-            print(f"=========================Iteration {iteration}===========================")
-            print(f'Time taken: {mins:.1f} mins')
-            print(f'Avg policy loss: {np.mean(all_policy_losses):.4f}')
-            print(f'Avg value loss: {np.mean(all_value_losses):.4f}')
-            print(f'Avg total loss: {np.mean(all_losses):.4f}')
-            print(f'Avg entropy: {np.mean(all_entropies):.4f}')
-            print()
-
-            all_game_results = all_game_results / np.sum(all_game_results) * 100 
-            print(f'Avg game length: {np.mean(all_game_lengths):.2f}')
-            print(f'player 1 win: {all_game_results[PLAYER_1_WIN_INDEX]:.0f}%')
-            print(f'player -1 win: {all_game_results[PLAYER_NEG_1_WIN_INDEX]:.0f}%')
-            print(f'draw: {all_game_results[DRAW_INDEX]:.0f}%')
-            print()
-            """
 
         # make sure writer finishes logging before script ends (important)
         writer.flush()
@@ -328,12 +306,12 @@ if __name__ == '__main__':
     optimizer = torch.optim.Adam(network.parameters(), lr=0.001, weight_decay=0.0001)
 
     args = {
-        'run_name': "Baseline",
-        'num_searches': 600,        # 600
-        'num_iterations': 30,        # 8 
-        'num_total_games': 500, # 500
-        'num_parallel_games': 125,  # 125
-        'num_parallel_games_for_elo': 100,   # 100
+        'run_name': "test",
+        'num_searches': 2,        # 600
+        'num_iterations': 2,        # 8 
+        'num_total_games': 12, # 500
+        'num_parallel_games': 3,  # 125
+        'num_parallel_games_for_elo': 2,   # 100
         'num_cpu_cores': 4, #4
         'num_epochs': 4,
         'batch_size': 128, #128
