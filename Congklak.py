@@ -108,7 +108,7 @@ class Congklak:
             for i in range(self.action_size - 1):
                 if state[i] > 0: 
                     valids[i] = 1
-                    
+
         return valids
     
     def check_win(self, state, player):    
@@ -118,7 +118,7 @@ class Congklak:
         return state[ENEMY_HOME_IDX] >= 50
     
     def check_draw(self, state):
-        return state[OUR_HOME_IDX] == state[ENEMY_HOME_IDX]
+        return state[OUR_HOME_IDX] == state[ENEMY_HOME_IDX] and state[OUR_HOME_IDX] == 49
     
     def get_value_and_terminated(self, state, player):
         if self.check_win(state, player):
@@ -155,3 +155,25 @@ class Congklak:
     
     def get_encoded_state(self, state):
         return state.astype(np.float32)
+    
+    def toTerminal(self, state):
+        ourTerritory = state[0:OUR_HOME_IDX]
+        ourHome = state[OUR_HOME_IDX]
+        theirTerritory = state[8:15]
+        theirHome = state[15]
+        skipIndicator = state[SKIP_INDEX]
+        
+        ourTerritory = ourTerritory[::-1]
+        ourTerritory = '   '.join(str(x) for x in ourTerritory)
+        ourHome = str(ourHome)
+        theirTerritory = '   '.join(str(x) for x in theirTerritory)
+        theirHome = str(theirHome)
+        skipIndicator = str(skipIndicator)
+        indexHelper = "6   5   4   3   2   1   0"
+
+        print(f"{theirTerritory:^40}")
+        print(f"{ourHome:<20}{theirHome:>20}")
+        print(f"{ourTerritory:^40}")
+        print(f"{indexHelper:^40}")
+        print()
+        print(f"{skipIndicator:^40}")

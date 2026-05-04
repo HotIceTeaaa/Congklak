@@ -67,13 +67,15 @@ class MCTSParallel:
         self.network = network
         
     @torch.no_grad()
-    def search(self, states, spGames):
+    def search(self, states, spGames, useNoise=True):
         policy, _ = self.network(
             torch.tensor(self.game.get_encoded_state(states), device=self.network.device)
         )
         policy = torch.softmax(policy, axis=1).cpu().numpy()
-        policy = (1 - self.args['dirichlet_epsilon']) * policy + self.args['dirichlet_epsilon'] \
-            * np.random.dirichlet([self.args['dirichlet_alpha']] * self.game.action_size, size=policy.shape[0])
+
+        if useNoise:
+            policy = (1 - self.args['dirichlet_epsilon']) * policy + self.args['dirichlet_epsilon'] \
+                * np.random.dirichlet([self.args['dirichlet_alpha']] * self.game.action_size, size=policy.shape[0])
         
         for i, spg in enumerate(spGames):
             spg_policy = policy[i]
@@ -128,15 +130,17 @@ class MCTS:
         self.model = model
         
     @torch.no_grad()
-    def search(self, state):
+    def search(self, state, useNoise=True):
         root = Node(self.game, self.args, state, visit_count=1)
         
         policy, _ = self.model(
             torch.tensor(self.game.get_encoded_state(state), device=self.model.device).unsqueeze(0)
         )
         policy = torch.softmax(policy, axis=1).squeeze(0).cpu().numpy()
-        policy = (1 - self.args['dirichlet_epsilon']) * policy + self.args['dirichlet_epsilon'] \
-            * np.random.dirichlet([self.args['dirichlet_alpha']] * self.game.action_size)
+
+        if useNoise:
+            policy = (1 - self.args['dirichlet_epsilon']) * policy + self.args['dirichlet_epsilon'] \
+                * np.random.dirichlet([self.args['dirichlet_alpha']] * self.game.action_size)
         
         valid_moves = self.game.get_valid_moves(state)
         policy *= valid_moves
