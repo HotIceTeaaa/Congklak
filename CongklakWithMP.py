@@ -236,9 +236,14 @@ class AlphaZeroParallel:
 
                 spg.memory.append((spg.root.state, action_probs, player))
 
-                temperature_action_probs = action_probs ** (1 / self.args['temperature'])
-                temperature_action_probs /= np.sum(temperature_action_probs) # Divide temperature_action_probs with its sum in case of an error
-                action = np.random.choice(self.game.action_size, p=temperature_action_probs)
+                # untuk setiap game step sebelom temp_treshold, action probsnya dikasih temperature untuk exploration. 
+                # diatas treshold, actionnya dipilih secara greedy
+                if spg.game_length <= self.args['temp_treshold']:
+                    temperature_action_probs = action_probs ** (1 / self.args['temperature'])
+                    temperature_action_probs /= np.sum(temperature_action_probs) # Divide temperature_action_probs with its sum in case of an error
+                    action = np.random.choice(game.action_size, p=temperature_action_probs)
+                else:
+                    action = np.argmax(action_probs)
 
                 spg.state = self.game.get_next_state(spg.state, action, player)
                 spg.game_length += 1
@@ -338,6 +343,7 @@ if __name__ == '__main__':
         'num_epochs': 4,
         'batch_size': 128, #128
         'cpuct': 2,
+        'temp_treshold': 10,
         'temperature': 1.25,
         'dirichlet_epsilon': 0.25,
         'dirichlet_alpha': 0.3
@@ -395,8 +401,7 @@ todo:
 - setiap projek harus bikin venv baru dengan semua importsnya jadi bikin penuh storage. solution?
 - implementasi sekarang spawn 1 network di masing2 process which is innefficient. AKan lebi baik jk pake 1 network untuk semua processes tapi kompleks pake ray ato torch.multiprocessing
 - run on linux to see how much faster
-- hyperparam opt like cpuct and temp (also bikin first few steps pake temp, kemudian argmax)
-- tes sim 50 doang ok g save time? Bs match the strength dengan waktu training yg lebih kurang/kurleb sama? 
+- hyperparam opt like cpuct and temp
 - Harus buat biar bs non alternating moves biar kalo harus skip player, g perlu ganti turn ke player nya
 - kode brantakan cb bagusin
 - elo calculations cb di jadiin multicore
