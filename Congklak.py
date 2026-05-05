@@ -1,7 +1,16 @@
 import numpy as np 
 
+# dengan asumsi jumlah maksimal hole di conklak cuma 9
+MAX_INPUT_SIZE = 21
+PAD_VALUE = -1
+ENCODED_OUR_TERRITORY_START_IDX = 0
+ENCODED_OUR_HOME_IDX = 9
+ENCODED_THEIR_TERRITORY_START_IDX = 10
+ENCODED_THEIR_HOME_IDX = 19
+ENCODED_SKIP_IDX = 20
+
 class Congklak:
-    def __init__(self, holeCount=7, seedCount=7):
+    def __init__(self, holeCount, seedCount):
         self.holeCount = holeCount         # jumlah lubang di satu sisi
         self.seedCount = seedCount
 
@@ -13,7 +22,7 @@ class Congklak:
 
         self.skipIndex = 2 * (holeCount + 1)
         self.ourHomeIndex = holeCount
-        self.enemyHomeIndex = 2 * holeCount + 1
+        self.theirHomeIndex = 2 * holeCount + 1
 
         self.minuend = 2 * holeCount
 
@@ -42,7 +51,7 @@ class Congklak:
         if action == self.skipAction:   
             # if the sum of shells > 0 OR skip status in state is False, then player cannot skip
             our_sum = np.sum(state[self.ourTeritory])
-            assert our_sum == 0 or skip_status, "Cant skip, still have a valid move"
+            assert our_sum == 0 or skip_status, f"Cant skip, still have a valid move {state}"
 
             # edge case: if enemy doesnt have shells to move
             their_sum = np.sum(state[self.theirTeritory])
@@ -70,7 +79,7 @@ class Congklak:
                 for i in range(shells_left):
                     board_idx += 1              # pointing towards the next cell
 
-                    if board_idx == self.enemyHomeIndex:               
+                    if board_idx == self.theirHomeIndex:               
                         board_idx += 1     
                     if board_idx == self.skipIndex:              # if next idx is the skip index (oob)
                         board_idx = 0                    # wrap back to idx 0
@@ -128,10 +137,10 @@ class Congklak:
         if player == 1:
             return state[self.ourHomeIndex] >= self.winTreshold
         
-        return state[self.enemyHomeIndex] >= self.winTreshold
+        return state[self.theirHomeIndex] >= self.winTreshold
     
     def check_draw(self, state):
-        return state[self.ourHomeIndex] == state[self.enemyHomeIndex] and state[self.ourHomeIndex] == self.drawAmount
+        return state[self.ourHomeIndex] == state[self.theirHomeIndex] and state[self.ourHomeIndex] == self.drawAmount
     
     def get_value_and_terminated(self, state, player):
         if self.check_win(state, player):
@@ -167,13 +176,29 @@ class Congklak:
             return state    # unchanged if player == 1
     
     def get_encoded_state(self, state):
-        return state.astype(np.float32)
+        if len(state.shape) == 1:
+            toNetwork = np.full(MAX_INPUT_SIZE, PAD_VALUE, dtype=np.float32)
+            toNetwork[ENCODED_OUR_TERRITORY_START_IDX:ENCODED_OUR_TERRITORY_START_IDX + self.holeCount] = state[self.ourTeritory]
+            toNetwork[ENCODED_OUR_HOME_IDX] = state[self.ourHomeIndex]
+            toNetwork[ENCODED_THEIR_TERRITORY_START_IDX:ENCODED_THEIR_TERRITORY_START_IDX + self.holeCount] = state[self.theirTeritory]
+            toNetwork[ENCODED_THEIR_HOME_IDX] = state[self.theirHomeIndex]
+            toNetwork[ENCODED_SKIP_IDX] = state[self.skipIndex]
+        else:
+            batch_size = state.shape[0]
+            toNetwork = np.full((batch_size, MAX_INPUT_SIZE), PAD_VALUE, dtype=np.float32)
+            toNetwork[:, ENCODED_OUR_TERRITORY_START_IDX:ENCODED_OUR_TERRITORY_START_IDX + self.holeCount] = state[:, self.ourTeritory]
+            toNetwork[:, ENCODED_OUR_HOME_IDX] = state[:, self.ourHomeIndex]
+            toNetwork[:, ENCODED_THEIR_TERRITORY_START_IDX:ENCODED_THEIR_TERRITORY_START_IDX + self.holeCount] = state[:, self.theirTeritory]
+            toNetwork[:, ENCODED_THEIR_HOME_IDX] = state[:, self.theirHomeIndex]
+            toNetwork[:, ENCODED_SKIP_IDX] = state[:, self.skipIndex]
+
+        return toNetwork
     
     def toTerminal(self, state):
         ourTerritory = state[0:self.ourHomeIndex]
         ourHome = state[self.ourHomeIndex]
-        theirTerritory = state[self.holeCount + 1:self.enemyHomeIndex]
-        theirHome = state[self.enemyHomeIndex]
+        theirTerritory = state[self.holeCount + 1:self.theirHomeIndex]
+        theirHome = state[self.theirHomeIndex]
         skipIndicator = state[self.skipIndex]
         
         ourTerritory = ourTerritory[::-1]

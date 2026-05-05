@@ -2,7 +2,6 @@ import numpy as np
 import math
 
 from MCTS import MCTSParallel
-from Congklak import Congklak
 
 PLAYER_1_WIN_INDEX = 0
 DRAW_INDEX = 1

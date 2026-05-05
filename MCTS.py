@@ -4,18 +4,6 @@ import math
 
 torch.manual_seed(0)
 
-# dengan asumsi jumlah maksimal hole di conklak cuma 9
-MAX_INPUT_SIZE = 21
-
-PAD_VALUE = -1
-
-def padStates(states):
-    states = np.array([
-        np.pad(s, (0, MAX_INPUT_SIZE - len(s)), constant_values=PAD_VALUE) 
-        for s in states])  
-    
-    return states
-
 class Node:
     def __init__(self, game, args, state, parent=None, action_taken=None, prior=0, visit_count=0):
         self.game = game
@@ -80,8 +68,6 @@ class MCTSParallel:
         
     @torch.no_grad()
     def search(self, states, spGames, useNoise=True):
-        states = padStates(states)
-
         policy, _ = self.network(
             torch.tensor(self.game.get_encoded_state(states), device=self.network.device),
             self.game.action_size
@@ -120,11 +106,9 @@ class MCTSParallel:
                     
             if len(expandable_spGames) > 0:
                 states = np.stack([spGames[mappingIdx].node.state for mappingIdx in expandable_spGames])
-                states = self.game.get_encoded_state(states)
-                states = padStates(states)
-                print(states)
+
                 policy, value = self.network(
-                    torch.tensor(states, device=self.network.device),
+                    torch.tensor(self.game.get_encoded_state(states), device=self.network.device),
                     self.game.action_size
                 )
                 policy = torch.softmax(policy, axis=1).cpu().numpy()

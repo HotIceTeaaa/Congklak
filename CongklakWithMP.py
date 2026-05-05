@@ -23,17 +23,6 @@ torch.manual_seed(0)
 PLAYER_1_WIN_INDEX = 0
 DRAW_INDEX = 1
 PLAYER_NEG_1_WIN_INDEX = 2
-PAD_VALUE = -1
-
-# dengan asumsi jumlah maksimal hole di conklak cuma 9
-MAX_INPUT_SIZE = 21
-
-def padStates(states):
-    states = np.array([
-        np.pad(s, (0, MAX_INPUT_SIZE - len(s)), constant_values=PAD_VALUE) 
-        for s in states])  
-    
-    return states
 
 def get_unique_filename(directory, base_name, extension=None):
     """
@@ -87,8 +76,8 @@ class AlphaZeroParallel:
         prevModelElo = 0
 
         for iteration in trange(self.args['num_iterations']):
-            holeCount = 7
-            shellCount = 7
+            holeCount = np.random.randint(5, 10)    # bisa 5/6/7/8/9
+            shellCount = np.random.randint(5, 10)   # bisa 5/6/7/8/9
 
             game = Congklak(holeCount, shellCount)
             mcts = MCTSParallel(game, self.args, self.network)
@@ -110,7 +99,7 @@ class AlphaZeroParallel:
             processes = []
             queue = Queue()
             for worker_id in range(self.args['num_cpu_cores']):
-                p = Process(target=self.self_play_worker, args=(network_path, game.__class__, mcts, queue))
+                p = Process(target=self.self_play_worker, args=(network_path, game.__class__, holeCount, shellCount, mcts, queue))
                 processes.append(p)
                 p.start()
 
@@ -182,10 +171,10 @@ class AlphaZeroParallel:
         writer.close()
         time.sleep(1)
 
-    def self_play_worker(self, network_path, game_class, mcts, queue):
+    def self_play_worker(self, network_path, game_class, holeCount, shellCount, mcts, queue):
         # Recreate game and network on this worker's GPU
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        game = game_class()
+        game = game_class(holeCount, shellCount)
         network = ResNet(9, 128, device)
         if network_path != None:
             network.load_state_dict(torch.load(network_path, map_location=device))
@@ -287,7 +276,6 @@ class AlphaZeroParallel:
 
             states, policy_targets, value_targets = zip(*sample)
             states, policy_targets, value_targets = np.array(states), np.array(policy_targets), np.array(value_targets).reshape(-1, 1)
-            states = padStates(states)
             
             states = torch.tensor(states, dtype=torch.float32, device=self.network.device)
             policy_targets = torch.tensor(policy_targets, dtype=torch.float32, device=self.network.device)
@@ -322,12 +310,12 @@ class AlphaZeroParallel:
 
 if __name__ == '__main__':
     args = {
-        'run_name': "test16",
-        'num_searches': 10,        # 600
-        'num_iterations': 2,        # 8 
-        'num_total_games': 12, # 500
-        'num_parallel_games': 3,  # 125
-        'num_parallel_games_for_elo': 2,   # 100
+        'run_name': "BaselineVariable",
+        'num_searches': 600,        # 600
+        'num_iterations': 30,        # 8 
+        'num_total_games': 500, # 500
+        'num_parallel_games': 125,  # 125
+        'num_parallel_games_for_elo': 100,   # 100
         'num_cpu_cores': 4, #4
         'num_epochs': 4,
         'batch_size': 128, #128
@@ -389,6 +377,11 @@ Notes:
 - added temperature_action_probs /= np.sum(temperature_action_probs) to prevent ValueError: probabilities do not sum to 1
 - Biasanya game2 yg udh solved berakhir dalam draw selama agentnya play optimally. tapi untuk congklak jarang draw krn susah untuk draw. draw kan harus 49-49, kebanyakan game berakhir dengan poin selain itu.
   optimal di congklak adalah siapapun yg menang duluan menang.
+- Tiap iterasi, game congklak di re-instance dengan jumlah holes dan shells yg beda. instance game itu di pass kmn2, jadi semua state sama policy untuk training menyesuaikan ukurannya sama game. Untuk 1 iterasi, panjang arraynya sama, untuk iterasi selanjutnya bs beda.
+  untuk bisa support variable holes sama shells, codebase di refactor dikit, trs pas mau di pass ke network harus di pad dulu. 
+  encoding dibuat kyk begitu biar arti value di suatu index konsisten. Misal dari iter 1/2/3: index skip selalu konsisten di paling akhir, index ourTerritory selalu sama, etc. Biar networknya g bingung 
+  
+  
 
 todo:
 - cb nanti compare elo growth dari berbagai macam shell sama hole count.
