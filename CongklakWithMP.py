@@ -23,6 +23,17 @@ torch.manual_seed(0)
 PLAYER_1_WIN_INDEX = 0
 DRAW_INDEX = 1
 PLAYER_NEG_1_WIN_INDEX = 2
+PAD_VALUE = -1
+
+# dengan asumsi jumlah maksimal hole di conklak cuma 9
+MAX_INPUT_SIZE = 21
+
+def padStates(states):
+    states = np.array([
+        np.pad(s, (0, MAX_INPUT_SIZE - len(s)), constant_values=PAD_VALUE) 
+        for s in states])  
+    
+    return states
 
 def get_unique_filename(directory, base_name, extension=None):
     """
@@ -60,22 +71,27 @@ class SPG:
         self.game_length = 1
 
 class AlphaZeroParallel:
-    def __init__(self, network, optimizer, game, args):
+    def __init__(self, network, optimizer, args):
         self.network = network
-        self.optimizer = optimizer
-        self.game = game
+        self.network.eval()
+
+        self.optimizer = optimizer 
         self.args = args
-        self.mcts = MCTSParallel(game, args, network)
 
     def learn(self):
         # setup writer jangan di __init__ krn kalo pake mp objecknya harus di pickle, writer gbs di pickle, jadinya error
-        str = f"{args['run_name']}_gamesPerIter={args['num_total_games']}_parallel_games={args['num_parallel_games']}_cpu={args['num_cpu_cores']}_num_simulation={args['num_searches']}_epoch={args['num_epochs']}_lr=0.001_cpuct={args['cpuct']}_temp={args['temperature']}_dir_alpha={args['dirichlet_alpha']}_dir_eps={args['dirichlet_epsilon']}_batch_size={args['batch_size']}"
+        str = f"{self.args['run_name']}_gamesPerIter={self.args['num_total_games']}_parallel_games={self.args['num_parallel_games']}_cpu={self.args['num_cpu_cores']}_num_simulation={self.args['num_searches']}_epoch={self.args['num_epochs']}_lr=0.001_cpuct={self.args['cpuct']}_temp={self.args['temperature']}_dir_alpha={self.args['dirichlet_alpha']}_dir_eps={self.args['dirichlet_epsilon']}_batch_size={self.args['batch_size']}"
         writerFileName = get_unique_filename(f"runs", str)
         writer = SummaryWriter(writerFileName)
         
         prevModelElo = 0
 
         for iteration in trange(self.args['num_iterations']):
+            holeCount = 7
+            shellCount = 7
+
+            game = Congklak(holeCount, shellCount)
+            mcts = MCTSParallel(game, self.args, self.network)
 
             all_policy_losses = []
             all_value_losses = []
@@ -89,12 +105,12 @@ class AlphaZeroParallel:
             if iteration == 0:
                 network_path = None
             else:
-                network_path = f"model_weights\{args['run_name']}\Iter{iteration - 1}.pt"
+                network_path = f"model_weights\{self.args['run_name']}\Iter{iteration - 1}.pt"
 
             processes = []
             queue = Queue()
             for worker_id in range(self.args['num_cpu_cores']):
-                p = Process(target=self.self_play_worker, args=(network_path, self.game.__class__, self.args, queue))
+                p = Process(target=self.self_play_worker, args=(network_path, game.__class__, mcts, queue))
                 processes.append(p)
                 p.start()
 
@@ -113,7 +129,7 @@ class AlphaZeroParallel:
             # Train on the aggregated memory (on main GPU)
             self.network.train()
             for epoch in range(self.args['num_epochs']):
-                policy_losses, value_losses, losses, entropies, network_values = self.train(all_memory)
+                policy_losses, value_losses, losses, entropies, network_values = self.train(all_memory, game)
 
                 all_policy_losses.append(policy_losses)
                 all_value_losses.append(value_losses)
@@ -121,25 +137,25 @@ class AlphaZeroParallel:
                 all_entropies.append(entropies)
                 all_network_values.append(network_values)
 
-            # Save network checkpoint
-            torch.save(self.network.state_dict(), f"model_weights\{args['run_name']}\Iter{iteration}.pt")
-            torch.save(self.optimizer.state_dict(), f"optimizer_weights\{args['run_name']}\Iter{iteration}.pt")
+
+            torch.save(self.network.state_dict(), f"model_weights\{self.args['run_name']}\Iter{iteration}.pt")
+            torch.save(self.optimizer.state_dict(), f"optimizer_weights\{self.args['run_name']}\Iter{iteration}.pt")
 
             # calculate current model elo
             self.network.eval()
 
             if iteration == 0:
-                elo, res2 = calculateELO1(self.network, self.game, self.args)
+                elo, res2 = calculateELO1(self.network, game, self.args)
                 startFirstThenWinCount = res2[0]
             else:
                 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-                prevModelPath = f"model_weights\{args['run_name']}\Iter{iteration - 1}.pt"
+                prevModelPath = f"model_weights\{self.args['run_name']}\Iter{iteration - 1}.pt"
 
-                prevModel = ResNet(game, 9, 128, device)
+                prevModel = ResNet(9, 128, device)
                 prevModel.load_state_dict(torch.load(prevModelPath, map_location=device))
                 prevModel.eval()
 
-                elo, res2 = calculateELO2(prevModel, prevModelElo, self.network, self.game, self.args)
+                elo, res2 = calculateELO2(prevModel, prevModelElo, self.network, game, self.args)
                 startFirstThenWinCount = res2[0]
 
             prevModelElo = elo
@@ -166,23 +182,23 @@ class AlphaZeroParallel:
         writer.close()
         time.sleep(1)
 
-    def self_play_worker(self, network_path, game_class, args, queue):
+    def self_play_worker(self, network_path, game_class, mcts, queue):
         # Recreate game and network on this worker's GPU
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
         game = game_class()
-        network = ResNet(game, 9, 128, device)
+        network = ResNet(9, 128, device)
         if network_path != None:
             network.load_state_dict(torch.load(network_path, map_location=device))
         network.eval()
-
         optimizer = None   # not needed for self‑play
-        alphaZero = AlphaZeroParallel(network, optimizer, game, args)
+
+        alphaZero = AlphaZeroParallel(network, optimizer, self.args)
 
         memory = []
         game_lengths = []
         game_results = np.array([0, 0, 0])
         
-        return_memory, return_game_lengths, return_game_results = alphaZero.selfPlay()
+        return_memory, return_game_lengths, return_game_results = alphaZero.selfPlay(game, mcts)
             
         memory.extend(return_memory)
         game_lengths.extend(return_game_lengths)
@@ -190,44 +206,49 @@ class AlphaZeroParallel:
 
         queue.put([memory, game_lengths, game_results])
         
-    def selfPlay(self):
+    def selfPlay(self, game, mcts):
         return_memory = []
         return_game_lengths = []
         return_game_results = np.array([0, 0, 0])
 
         player = 1 if np.random.random() < 0.5 else -1      # 50-50 chance of starting with player 1 or -1
-        spGames = [SPG(self.game) for spg in range(self.args['num_parallel_games'])]
+        spGames = [SPG(game) for spg in range(self.args['num_parallel_games'])]
         
         while len(spGames) > 0:
             states = np.stack([spg.state for spg in spGames])
-            neutral_states = self.game.change_perspective(states, player)
-            
-            self.mcts.search(neutral_states, spGames, useNoise=True)
+            neutral_states = game.change_perspective(states, player)
+
+            mcts.search(neutral_states, spGames, useNoise=True)
             
             for i in range(len(spGames))[::-1]:
                 spg = spGames[i]
                 
-                action_probs = np.zeros(self.game.action_size)
+                action_probs = np.zeros(game.action_size)
                 for child in spg.root.children:
                     action_probs[child.action_taken] = child.visit_count
                 action_probs /= np.sum(action_probs)
 
                 spg.memory.append((spg.root.state, action_probs, player))
+                
+                # untuk setiap game step sebelom temp_treshold, action probsnya dikasih temperature untuk exploration. 
+                # diatas treshold, actionnya dipilih secara greedy
+                if spg.game_length <= self.args['temp_treshold']:
+                    temperature_action_probs = action_probs ** (1 / self.args['temperature'])
+                    temperature_action_probs /= np.sum(temperature_action_probs) # Divide temperature_action_probs with its sum in case of an error
+                    action = np.random.choice(game.action_size, p=temperature_action_probs)
+                else:
+                    action = np.argmax(action_probs)
 
-                temperature_action_probs = action_probs ** (1 / self.args['temperature'])
-                temperature_action_probs /= np.sum(temperature_action_probs) # Divide temperature_action_probs with its sum in case of an error
-                action = np.random.choice(self.game.action_size, p=temperature_action_probs)
-
-                spg.state = self.game.get_next_state(spg.state, action, player)
+                spg.state = game.get_next_state(spg.state, action, player)
                 spg.game_length += 1
 
-                value, is_terminal = self.game.get_value_and_terminated(spg.state, player)
+                value, is_terminal = game.get_value_and_terminated(spg.state, player)
 
                 if is_terminal:
                     for hist_neutral_state, hist_action_probs, hist_player in spg.memory:
-                        hist_outcome = value if hist_player == player else self.game.get_opponent_value(value)
+                        hist_outcome = value if hist_player == player else game.get_opponent_value(value)
                         return_memory.append((
-                            self.game.get_encoded_state(hist_neutral_state),
+                            game.get_encoded_state(hist_neutral_state),
                             hist_action_probs,
                             hist_outcome
                         ))
@@ -245,11 +266,11 @@ class AlphaZeroParallel:
 
                     del spGames[i]
                     
-            player = self.game.get_opponent(player)
+            player = game.get_opponent(player)
             
         return return_memory, return_game_lengths, return_game_results
                 
-    def train(self, memory):
+    def train(self, memory, game):
         policy_losses = []
         value_losses = []
         losses = []
@@ -266,12 +287,13 @@ class AlphaZeroParallel:
 
             states, policy_targets, value_targets = zip(*sample)
             states, policy_targets, value_targets = np.array(states), np.array(policy_targets), np.array(value_targets).reshape(-1, 1)
+            states = padStates(states)
             
             states = torch.tensor(states, dtype=torch.float32, device=self.network.device)
             policy_targets = torch.tensor(policy_targets, dtype=torch.float32, device=self.network.device)
             value_targets = torch.tensor(value_targets, dtype=torch.float32, device=self.network.device)
             
-            out_policies, out_values = self.network(states)
+            out_policies, out_values = self.network(states, game.action_size)
             
             policy_loss = F.cross_entropy(out_policies, policy_targets)
             value_loss = F.mse_loss(out_values, value_targets)
@@ -299,15 +321,9 @@ class AlphaZeroParallel:
 
 
 if __name__ == '__main__':
-    game = Congklak()
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    print(f"Using: {device}")
-    network = ResNet(game, 9, 128, device)
-    optimizer = torch.optim.Adam(network.parameters(), lr=0.001, weight_decay=0.0001)
-
     args = {
-        'run_name': "test",
-        'num_searches': 2,        # 600
+        'run_name': "test16",
+        'num_searches': 10,        # 600
         'num_iterations': 2,        # 8 
         'num_total_games': 12, # 500
         'num_parallel_games': 3,  # 125
@@ -315,16 +331,23 @@ if __name__ == '__main__':
         'num_cpu_cores': 4, #4
         'num_epochs': 4,
         'batch_size': 128, #128
-        'cpuct': 2,
-        'temperature': 1.25,
+        'cpuct': 2,   # 2
+        'temp_treshold': 10,    # 10
+        'temperature': 1.25,    # 1.25
         'dirichlet_epsilon': 0.25,
-        'dirichlet_alpha': 0.3
+        'dirichlet_alpha': 0.3    # 0.3   
     }
+    
+    os.makedirs(f"model_weights/{args['run_name']}", exist_ok=False)
+    os.makedirs(f"optimizer_weights/{args['run_name']}", exist_ok=False)
+    
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"Using: {device}")
 
-    os.makedirs(f"model_weights/{args['run_name']}", exist_ok=True)
-    os.makedirs(f"optimizer_weights/{args['run_name']}", exist_ok=True)
+    network = ResNet(9, 128, device)
+    optimizer = torch.optim.Adam(network.parameters(), lr=0.001, weight_decay=0.0001)
 
-    alphaZero = AlphaZeroParallel(network, optimizer, game, args)
+    alphaZero = AlphaZeroParallel(network, optimizer, args)
     alphaZero.learn()
 
 
@@ -359,7 +382,6 @@ Notes:
 - biar gampang, get next state() selalu expect state dari prespective player 1. Kalo argumen playernya -1, di change prespective di awal dan sebelom return
 
 - for more accurate elos, increase num_parallel_games_for_elo
-- congklak without MP blom sama dengan congklak with MP
 - state is not properly represented for nn
 - added 50-50 chance of starting with player 1 or -1
 - skip index gbs diganti jadi variable di class Congklak krn networknya harus blajar kalo ad angka 1 di skip index actionnya harus 7 (skip).
@@ -373,8 +395,7 @@ todo:
 - setiap projek harus bikin venv baru dengan semua importsnya jadi bikin penuh storage. solution?
 - implementasi sekarang spawn 1 network di masing2 process which is innefficient. AKan lebi baik jk pake 1 network untuk semua processes tapi kompleks pake ray ato torch.multiprocessing
 - run on linux to see how much faster
-- hyperparam opt like cpuct and temp (also bikin first few steps pake temp, kemudian argmax)
-- tes sim 50 doang ok g save time? Bs match the strength dengan waktu training yg lebih kurang/kurleb sama? 
+- hyperparam opt
 - Harus buat biar bs non alternating moves biar kalo harus skip player, g perlu ganti turn ke player nya
 - kode brantakan cb bagusin
 - elo calculations cb di jadiin multicore
