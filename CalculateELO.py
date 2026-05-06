@@ -2,6 +2,7 @@ import numpy as np
 import math
 
 from MCTS import MCTSParallel
+from Congklak import Congklak
 
 PLAYER_1_WIN_INDEX = 0
 DRAW_INDEX = 1
@@ -17,7 +18,13 @@ class SPG:
 
 def ELO1CompetitivePlay(game, args, currentMCTS, res, res2, initPlayer):
     player = initPlayer
-    spGames = [SPG(game) for spg in range(args['num_parallel_games_for_elo'] // 2)]
+    
+    spGames = []
+    shellCountArr = [7,8,9]
+    for spg in range(args['num_parallel_games_for_elo'] // 2):
+        shellCount = shellCountArr.pop()
+        shellCountArr.append(shellCount)
+        spGames.append(SPG(Congklak(7, shellCount)))
 
     while len(spGames) > 0:
         states = np.stack([spg.state for spg in spGames])
@@ -89,7 +96,13 @@ def ELO1CompetitivePlay(game, args, currentMCTS, res, res2, initPlayer):
 
 def ELO2CompetitivePlay(game, args, prevMCTS, currentMCTS, res, res2, initPlayer):
     player = initPlayer
-    spGames = [SPG(game) for spg in range(args['num_parallel_games_for_elo'] // 2)]
+
+    spGames = []
+    shellCountArr = [7,8,9]
+    for spg in range(args['num_parallel_games_for_elo'] // 2):
+        shellCount = shellCountArr.pop()
+        shellCountArr.append(shellCount)
+        spGames.append(SPG(Congklak(7, shellCount)))
 
     while len(spGames) > 0:
         states = np.stack([spg.state for spg in spGames])
@@ -181,5 +194,3 @@ def calculateELO2(prevModel, prevModelElo, currentModel, game, args):
     currentModelElo = prevModelElo + 400 * math.log(score / (1 - score), 10)
 
     return currentModelElo, res2
-
-

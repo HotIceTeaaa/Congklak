@@ -1,14 +1,5 @@
 import numpy as np 
 
-# dengan asumsi jumlah maksimal hole di conklak cuma 9
-MAX_INPUT_SIZE = 21
-PAD_VALUE = -1
-ENCODED_OUR_TERRITORY_START_IDX = 0
-ENCODED_OUR_HOME_IDX = 9
-ENCODED_THEIR_TERRITORY_START_IDX = 10
-ENCODED_THEIR_HOME_IDX = 19
-ENCODED_SKIP_IDX = 20
-
 class Congklak:
     def __init__(self, holeCount, seedCount):
         self.holeCount = holeCount         # jumlah lubang di satu sisi
@@ -176,23 +167,7 @@ class Congklak:
             return state    # unchanged if player == 1
     
     def get_encoded_state(self, state):
-        if len(state.shape) == 1:
-            toNetwork = np.full(MAX_INPUT_SIZE, PAD_VALUE, dtype=np.float32)
-            toNetwork[ENCODED_OUR_TERRITORY_START_IDX:ENCODED_OUR_TERRITORY_START_IDX + self.holeCount] = state[self.ourTeritory]
-            toNetwork[ENCODED_OUR_HOME_IDX] = state[self.ourHomeIndex]
-            toNetwork[ENCODED_THEIR_TERRITORY_START_IDX:ENCODED_THEIR_TERRITORY_START_IDX + self.holeCount] = state[self.theirTeritory]
-            toNetwork[ENCODED_THEIR_HOME_IDX] = state[self.theirHomeIndex]
-            toNetwork[ENCODED_SKIP_IDX] = state[self.skipIndex]
-        else:
-            batch_size = state.shape[0]
-            toNetwork = np.full((batch_size, MAX_INPUT_SIZE), PAD_VALUE, dtype=np.float32)
-            toNetwork[:, ENCODED_OUR_TERRITORY_START_IDX:ENCODED_OUR_TERRITORY_START_IDX + self.holeCount] = state[:, self.ourTeritory]
-            toNetwork[:, ENCODED_OUR_HOME_IDX] = state[:, self.ourHomeIndex]
-            toNetwork[:, ENCODED_THEIR_TERRITORY_START_IDX:ENCODED_THEIR_TERRITORY_START_IDX + self.holeCount] = state[:, self.theirTeritory]
-            toNetwork[:, ENCODED_THEIR_HOME_IDX] = state[:, self.theirHomeIndex]
-            toNetwork[:, ENCODED_SKIP_IDX] = state[:, self.skipIndex]
-
-        return toNetwork
+        return state.astype(np.float32)
     
     def toTerminal(self, state):
         ourTerritory = state[0:self.ourHomeIndex]

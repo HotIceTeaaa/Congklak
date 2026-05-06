@@ -76,10 +76,7 @@ class AlphaZeroParallel:
         prevModelElo = 0
 
         for iteration in trange(self.args['num_iterations']):
-            holeCount = np.random.randint(5, 10)    # bisa 5/6/7/8/9
-            shellCount = np.random.randint(5, 10)   # bisa 5/6/7/8/9
-
-            game = Congklak(holeCount, shellCount)
+            game = Congklak(7, -999)   # instance ini cuma buat manggil method didalem class Congklak sama MP, JANGAN PAKE BUAT YG LAIN
             mcts = MCTSParallel(game, self.args, self.network)
 
             all_policy_losses = []
@@ -99,7 +96,7 @@ class AlphaZeroParallel:
             processes = []
             queue = Queue()
             for worker_id in range(self.args['num_cpu_cores']):
-                p = Process(target=self.self_play_worker, args=(network_path, game.__class__, holeCount, shellCount, mcts, queue))
+                p = Process(target=self.self_play_worker, args=(network_path, game.__class__, mcts, queue))
                 processes.append(p)
                 p.start()
 
@@ -118,7 +115,7 @@ class AlphaZeroParallel:
             # Train on the aggregated memory (on main GPU)
             self.network.train()
             for epoch in range(self.args['num_epochs']):
-                policy_losses, value_losses, losses, entropies, network_values = self.train(all_memory, game)
+                policy_losses, value_losses, losses, entropies, network_values = self.train(all_memory)
 
                 all_policy_losses.append(policy_losses)
                 all_value_losses.append(value_losses)
@@ -171,10 +168,11 @@ class AlphaZeroParallel:
         writer.close()
         time.sleep(1)
 
-    def self_play_worker(self, network_path, game_class, holeCount, shellCount, mcts, queue):
+    def self_play_worker(self, network_path, game_class, mcts, queue):
         # Recreate game and network on this worker's GPU
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        game = game_class(holeCount, shellCount)
+        game = game_class(7, 7)   # instance ini cuma buat manggil method didalem class Congklak sama MP, JANGAN PAKE BUAT YG LAIN
+        
         network = ResNet(9, 128, device)
         if network_path != None:
             network.load_state_dict(torch.load(network_path, map_location=device))
@@ -201,8 +199,14 @@ class AlphaZeroParallel:
         return_game_results = np.array([0, 0, 0])
 
         player = 1 if np.random.random() < 0.5 else -1      # 50-50 chance of starting with player 1 or -1
-        spGames = [SPG(game) for spg in range(self.args['num_parallel_games'])]
-        
+
+        spGames = []
+        shellCountArr = [7,8,9]
+        for spg in range(self.args['num_parallel_games']):
+            shellCount = shellCountArr.pop()
+            shellCountArr.append(shellCount)
+            spGames.append(SPG(Congklak(7, shellCount)))
+
         while len(spGames) > 0:
             states = np.stack([spg.state for spg in spGames])
             neutral_states = game.change_perspective(states, player)
@@ -259,7 +263,7 @@ class AlphaZeroParallel:
             
         return return_memory, return_game_lengths, return_game_results
                 
-    def train(self, memory, game):
+    def train(self, memory):
         policy_losses = []
         value_losses = []
         losses = []
@@ -281,7 +285,7 @@ class AlphaZeroParallel:
             policy_targets = torch.tensor(policy_targets, dtype=torch.float32, device=self.network.device)
             value_targets = torch.tensor(value_targets, dtype=torch.float32, device=self.network.device)
             
-            out_policies, out_values = self.network(states, game.action_size)
+            out_policies, out_values = self.network(states)
             
             policy_loss = F.cross_entropy(out_policies, policy_targets)
             value_loss = F.mse_loss(out_values, value_targets)
@@ -310,9 +314,9 @@ class AlphaZeroParallel:
 
 if __name__ == '__main__':
     args = {
-        'run_name': "BaselineVariable",
+        'run_name': "NewBaselineVariable",
         'num_searches': 600,        # 600
-        'num_iterations': 30,        # 8 
+        'num_iterations': 100,        # 8 
         'num_total_games': 500, # 500
         'num_parallel_games': 125,  # 125
         'num_parallel_games_for_elo': 100,   # 100
@@ -344,7 +348,24 @@ if __name__ == '__main__':
 tensorboard --logdir=runs
 http://localhost:6006/
 
+
 Notes:
+
+Congklak Veriable:
+implementasinya awalnya mau holdCount sama shellCount bs ganti2 tapi krn kodenya g pernah didesain untuk itu jadinya implementasinya susah. 
+Sebenernya bs aja jalanin tapi bakal lama runtimenya sama hasilnya jg g terlalu bagus keknya.
+Masalahnya mcts expect panjang statenya sama, g mungkin bs klo holeCountnya diubah
+Bisa jg di pad panjang statenya trs di untuk policy logitsnya di truncate, tapi klo di truncate nanti ada informasi yg ilang dong, error policynya bs tinggi
+
+Jadi sekarang settle untuk ngubah shellCount aja antara 7/8/9. 
+6 entah knp bikin hang. Harusnya si g error ya g ketemu bugnya dmn
+mungkin performance model variable bs improve klo tambahin informasi shellCount nya di encoded state, mungkin perlu tambahin variable shellCount di spGames ato apa gt biar bs kebawa ke mctsnya
+
+apa proof bahwa dia play perfect?
+apakah krn dia mulai duluan lalu menang cukup?
+
+
+
 - cara biar bs debug di mp: 1)pip install debugpy==1.5.1 2)download debugpy version 1.5.1 di extensions vsc 3)set debugpy.configure({"subProcess": True}) 4)harus atur launch.json mungkin
 - congklak cuma perlu satu instance aja, bs di reuse dmn aja. tapi biar bagus di bbrp tempat dibuat instance baru
 - mcts juga sama, asal networknya sama bisa di reuse dmn aja
@@ -389,8 +410,9 @@ todo:
 - implementasi sekarang spawn 1 network di masing2 process which is innefficient. AKan lebi baik jk pake 1 network untuk semua processes tapi kompleks pake ray ato torch.multiprocessing
 - run on linux to see how much faster
 - hyperparam opt
-- Harus buat biar bs non alternating moves biar kalo harus skip player, g perlu ganti turn ke player nya
+- buat biar bs non alternating moves biar kalo harus skip player, g perlu ganti turn ke player nya
 - kode brantakan cb bagusin
+- tambahin method untuk continue training
 - elo calculations cb di jadiin multicore
 
 

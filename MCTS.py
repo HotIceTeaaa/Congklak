@@ -69,8 +69,7 @@ class MCTSParallel:
     @torch.no_grad()
     def search(self, states, spGames, useNoise=True):
         policy, _ = self.network(
-            torch.tensor(self.game.get_encoded_state(states), device=self.network.device),
-            self.game.action_size
+            torch.tensor(self.game.get_encoded_state(states), device=self.network.device)
         )
         policy = torch.softmax(policy, axis=1).cpu().numpy()
 
@@ -108,8 +107,7 @@ class MCTSParallel:
                 states = np.stack([spGames[mappingIdx].node.state for mappingIdx in expandable_spGames])
 
                 policy, value = self.network(
-                    torch.tensor(self.game.get_encoded_state(states), device=self.network.device),
-                    self.game.action_size
+                    torch.tensor(self.game.get_encoded_state(states), device=self.network.device)
                 )
                 policy = torch.softmax(policy, axis=1).cpu().numpy()
                 value = value.cpu().numpy()
@@ -136,8 +134,7 @@ class MCTS:
         root = Node(self.game, self.args, state, visit_count=1)
         
         policy, _ = self.model(
-            torch.tensor(self.game.get_encoded_state(state), device=self.model.device).unsqueeze(0),
-            self.game.action_size
+            torch.tensor(self.game.get_encoded_state(state), device=self.model.device).unsqueeze(0)
         )
         policy = torch.softmax(policy, axis=1).squeeze(0).cpu().numpy()
 
@@ -161,8 +158,7 @@ class MCTS:
             
             if not is_terminal:
                 policy, value = self.model(
-                    torch.tensor(self.game.get_encoded_state(node.state), device=self.model.device).unsqueeze(0),
-                    self.game.action_size
+                    torch.tensor(self.game.get_encoded_state(node.state), device=self.model.device).unsqueeze(0)
                 )
                 policy = torch.softmax(policy, axis=1).squeeze(0).cpu().numpy()
                 valid_moves = self.game.get_valid_moves(node.state)

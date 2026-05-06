@@ -1,13 +1,10 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-import numpy as np
 
 torch.manual_seed(0)
 
-# dengan asumsi jumlah maksimal hole di conklak cuma 9
-MAX_INPUT_SIZE = 21
-MAX_ACTION_SIZE = 10
+GAME_ACTION_SIZE = 8
 
 class ResNet(nn.Module):
     def __init__(self, num_resBlocks, num_hidden, device):
@@ -16,7 +13,7 @@ class ResNet(nn.Module):
 
         # Initial projection
         self.startBlock = nn.Sequential(
-            nn.Linear(MAX_INPUT_SIZE, num_hidden),
+            nn.Linear(17, num_hidden),
             nn.BatchNorm1d(num_hidden),
             nn.ReLU()
         )
@@ -29,7 +26,7 @@ class ResNet(nn.Module):
             nn.Linear(num_hidden, 32),
             nn.BatchNorm1d(32),
             nn.ReLU(),
-            nn.Linear(32, MAX_ACTION_SIZE)
+            nn.Linear(32, GAME_ACTION_SIZE)
         )
 
         self.valueHead = nn.Sequential(
@@ -41,15 +38,12 @@ class ResNet(nn.Module):
         )
         self.to(device)
         
-    def forward(self, x, action_size):
+    def forward(self, x):
         x = self.startBlock(x)
         for resBlock in self.backBone:
             x = resBlock(x)
         policy = self.policyHead(x)
         value = self.valueHead(x)
-
-        # truncate biar panjang policy arr berkurang dari MAX_ACTION_SIZE ke action_size
-        policy = policy[:, :action_size]
 
         return policy, value
         

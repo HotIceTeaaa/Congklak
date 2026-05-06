@@ -14,3 +14,7 @@ print(f"{ar4:^40}")"""
 """import torch 
 
 print(torch.cuda.is_available())"""
+
+a = 10
+print(a // 2)
+print(a)
