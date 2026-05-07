@@ -1,5 +1,7 @@
 import numpy as np 
 
+INPUT_SIZE = 18
+
 class Congklak:
     def __init__(self, holeCount, seedCount):
         self.holeCount = holeCount         # jumlah lubang di satu sisi
@@ -167,7 +169,15 @@ class Congklak:
             return state    # unchanged if player == 1
     
     def get_encoded_state(self, state):
-        return state.astype(np.float32)
+        if len(state.shape) == 1:
+            toNetwork = np.copy(state)
+            toNetwork = np.append(toNetwork, self.seedCount)
+        else:
+            batch_size = state.shape[0]
+            toNetwork = np.copy(state)
+            toNetwork = np.concatenate([toNetwork, np.full((batch_size, 1), self.seedCount)], axis=1)
+
+        return toNetwork.astype(np.float32)
     
     def toTerminal(self, state):
         ourTerritory = state[0:self.ourHomeIndex]

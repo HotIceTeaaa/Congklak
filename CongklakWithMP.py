@@ -24,6 +24,8 @@ PLAYER_1_WIN_INDEX = 0
 DRAW_INDEX = 1
 PLAYER_NEG_1_WIN_INDEX = 2
 
+SHELL_COUNT_ARR = [7,8,9]
+
 def get_unique_filename(directory, base_name, extension=None):
     """
     Generate a unique filename by appending HHMMSS timestamp if file exists
@@ -76,8 +78,7 @@ class AlphaZeroParallel:
         prevModelElo = 0
 
         for iteration in trange(self.args['num_iterations']):
-            game = Congklak(7, -999)   # instance ini cuma buat manggil method didalem class Congklak sama MP, JANGAN PAKE BUAT YG LAIN
-            mcts = MCTSParallel(game, self.args, self.network)
+            game = Congklak(7, -999)   # instance ini cuma dipake buat diambil __class__nya untuk mp. JANGAN PAKE BUAT YG LAIN
 
             all_policy_losses = []
             all_value_losses = []
@@ -96,7 +97,7 @@ class AlphaZeroParallel:
             processes = []
             queue = Queue()
             for worker_id in range(self.args['num_cpu_cores']):
-                p = Process(target=self.self_play_worker, args=(network_path, game.__class__, mcts, queue))
+                p = Process(target=self.self_play_worker, args=(network_path, game.__class__, queue))
                 processes.append(p)
                 p.start()
 
@@ -131,7 +132,7 @@ class AlphaZeroParallel:
             self.network.eval()
 
             if iteration == 0:
-                elo, res2 = calculateELO1(self.network, game, self.args)
+                elo, res2 = calculateELO1(self.network, self.args)
                 startFirstThenWinCount = res2[0]
             else:
                 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -141,7 +142,7 @@ class AlphaZeroParallel:
                 prevModel.load_state_dict(torch.load(prevModelPath, map_location=device))
                 prevModel.eval()
 
-                elo, res2 = calculateELO2(prevModel, prevModelElo, self.network, game, self.args)
+                elo, res2 = calculateELO2(prevModel, prevModelElo, self.network, self.args)
                 startFirstThenWinCount = res2[0]
 
             prevModelElo = elo
@@ -168,10 +169,9 @@ class AlphaZeroParallel:
         writer.close()
         time.sleep(1)
 
-    def self_play_worker(self, network_path, game_class, mcts, queue):
+    def self_play_worker(self, network_path, game_class, queue):
         # Recreate game and network on this worker's GPU
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        game = game_class(7, 7)   # instance ini cuma buat manggil method didalem class Congklak sama MP, JANGAN PAKE BUAT YG LAIN
         
         network = ResNet(9, 128, device)
         if network_path != None:
@@ -184,8 +184,15 @@ class AlphaZeroParallel:
         memory = []
         game_lengths = []
         game_results = np.array([0, 0, 0])
-        
-        return_memory, return_game_lengths, return_game_results = alphaZero.selfPlay(game, mcts)
+
+        for shellCount in SHELL_COUNT_ARR:
+            spGames = []
+            game = game_class(7, shellCount)
+            mcts = MCTSParallel(game, self.args, network)
+            for _ in range(self.args['num_parallel_games'] // len(SHELL_COUNT_ARR)):
+                spGames.append(SPG(game))
+
+            return_memory, return_game_lengths, return_game_results = alphaZero.selfPlay(spGames, game, mcts)
             
         memory.extend(return_memory)
         game_lengths.extend(return_game_lengths)
@@ -193,19 +200,12 @@ class AlphaZeroParallel:
 
         queue.put([memory, game_lengths, game_results])
         
-    def selfPlay(self, game, mcts):
+    def selfPlay(self, spGames, game, mcts):
         return_memory = []
         return_game_lengths = []
         return_game_results = np.array([0, 0, 0])
 
         player = 1 if np.random.random() < 0.5 else -1      # 50-50 chance of starting with player 1 or -1
-
-        spGames = []
-        shellCountArr = [7,8,9]
-        for spg in range(self.args['num_parallel_games']):
-            shellCount = shellCountArr.pop()
-            shellCountArr.append(shellCount)
-            spGames.append(SPG(Congklak(7, shellCount)))
 
         while len(spGames) > 0:
             states = np.stack([spg.state for spg in spGames])
@@ -352,23 +352,29 @@ http://localhost:6006/
 Notes:
 
 Congklak Veriable:
-implementasinya awalnya mau holdCount sama shellCount bs ganti2 tapi krn kodenya g pernah didesain untuk itu jadinya implementasinya susah. 
-Sebenernya bs aja jalanin tapi bakal lama runtimenya sama hasilnya jg g terlalu bagus keknya.
-Masalahnya mcts expect panjang statenya sama, g mungkin bs klo holeCountnya diubah
-Bisa jg di pad panjang statenya trs di untuk policy logitsnya di truncate, tapi klo di truncate nanti ada informasi yg ilang dong, error policynya bs tinggi
+implementasinya awalnya mau holdCount sama shellCount bs ganti2 tapi krn kodenya g pernah didesain untuk itu jadinya harus lumayan workaround nya. 
+bs aja jalanin tapi bakal lama runtimenya sama hasilnya jg g terlalu bagus keknya.
+Masalahnya 
+1) mcts expect panjang statenya sama untuk data parallelism jadi untuk setiap holeCount harus dimasukin for loop -> data parallel jadi makin lama
+2) mcts, node, sama mungkin class lain expect shellCount sama juga jadi untuk setiap shellCount harus dimasukin for loop -> data parallel jadi makin lama lagi
+3) kalo holeCount beda2, panjang state sama policy beda2 jg. biar bs masuk ke network harus di pad di get_encoded_state() trs biar compatible sama class congklak harus di truncate. klo di truncate nanti ada informasi yg ilang dong, error policynya bs tinggi
+4) informasi shellCount sama holeCount harus di get_encoded_state(), mungkin perlu tambahin variable di spGames ato apa gt biar bs kebawa ke mctsnya
 
-Jadi sekarang settle untuk ngubah shellCount aja antara 7/8/9. 
-6 entah knp bikin hang. Harusnya si g error ya g ketemu bugnya dmn
-mungkin performance model variable bs improve klo tambahin informasi shellCount nya di encoded state, mungkin perlu tambahin variable shellCount di spGames ato apa gt biar bs kebawa ke mctsnya
+Jadi sekarang settle untuk ngubah shellCount aja. 
+6 entah knp bikin hang. Harusnya si g error ya, g ketemu bugnya dmn
+
 
 apa proof bahwa dia play perfect?
 apakah krn dia mulai duluan lalu menang cukup?
 
 
+cara biar bs debug di mp: 
+1)pip install debugpy==1.5.1 
+2)download debugpy version 1.5.1 di extensions vsc 
+3)set debugpy.configure({"subProcess": True}) 
+4)harus atur launch.json mungkin
 
-- cara biar bs debug di mp: 1)pip install debugpy==1.5.1 2)download debugpy version 1.5.1 di extensions vsc 3)set debugpy.configure({"subProcess": True}) 4)harus atur launch.json mungkin
-- congklak cuma perlu satu instance aja, bs di reuse dmn aja. tapi biar bagus di bbrp tempat dibuat instance baru
-- mcts juga sama, asal networknya sama bisa di reuse dmn aja
+- kalo ada unexplainable errors, mungkin num_gamesnya terlalu sedikit
 
 - contoh neutral state 
 [l1p1, l2p1, ..., l7p1, hp1, l1p-1, l2p-1, ..., l7p-1, hp-1, s]
@@ -389,20 +395,14 @@ apakah krn dia mulai duluan lalu menang cukup?
 
 - get_value_and_terminated() argument action diganti player. inputnya tetep sama 
 - biar gampang, get next state() selalu expect state dari prespective player 1. Kalo argumen playernya -1, di change prespective di awal dan sebelom return
-
 - for more accurate elos, increase num_parallel_games_for_elo
-- state is not properly represented for nn
-- added 50-50 chance of starting with player 1 or -1
+- added 50-50 chance of starting with player 1 or -1 untuk selfplay, kalo untuk elo exactly 50-50
 - skip index gbs diganti jadi variable di class Congklak krn networknya harus blajar kalo ad angka 1 di skip index actionnya harus 7 (skip).
 - sebelom muzero, review cat flow. cat flow mungkin udh g valid lagi krn beberapa kode udh di ganti.
 - added temperature_action_probs /= np.sum(temperature_action_probs) to prevent ValueError: probabilities do not sum to 1
 - Biasanya game2 yg udh solved berakhir dalam draw selama agentnya play optimally. tapi untuk congklak jarang draw krn susah untuk draw. draw kan harus 49-49, kebanyakan game berakhir dengan poin selain itu.
   optimal di congklak adalah siapapun yg menang duluan menang.
-- Tiap iterasi, game congklak di re-instance dengan jumlah holes dan shells yg beda. instance game itu di pass kmn2, jadi semua state sama policy untuk training menyesuaikan ukurannya sama game. Untuk 1 iterasi, panjang arraynya sama, untuk iterasi selanjutnya bs beda.
-  untuk bisa support variable holes sama shells, codebase di refactor dikit, trs pas mau di pass ke network harus di pad dulu. 
-  encoding dibuat kyk begitu biar arti value di suatu index konsisten. Misal dari iter 1/2/3: index skip selalu konsisten di paling akhir, index ourTerritory selalu sama, etc. Biar networknya g bingung 
-  
-  
+
 
 todo:
 - cb nanti compare elo growth dari berbagai macam shell sama hole count.
@@ -414,6 +414,7 @@ todo:
 - kode brantakan cb bagusin
 - tambahin method untuk continue training
 - elo calculations cb di jadiin multicore
+- mungkin perlu encoding yg lebi proper 
 
 
 INSTALL

@@ -15,6 +15,8 @@ print(f"{ar4:^40}")"""
 
 print(torch.cuda.is_available())"""
 
-a = 10
-print(a // 2)
-print(a)
+import numpy as np
+
+a = np.array([1])
+a = np.append(a, 0)
+print(a.astype(np.float32))

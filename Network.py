@@ -4,6 +4,7 @@ import torch.nn.functional as F
 
 torch.manual_seed(0)
 
+INPUT_SIZE = 18
 GAME_ACTION_SIZE = 8
 
 class ResNet(nn.Module):
@@ -13,7 +14,7 @@ class ResNet(nn.Module):
 
         # Initial projection
         self.startBlock = nn.Sequential(
-            nn.Linear(17, num_hidden),
+            nn.Linear(INPUT_SIZE, num_hidden),
             nn.BatchNorm1d(num_hidden),
             nn.ReLU()
         )

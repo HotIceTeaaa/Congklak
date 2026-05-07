@@ -8,6 +8,8 @@ PLAYER_1_WIN_INDEX = 0
 DRAW_INDEX = 1
 PLAYER_NEG_1_WIN_INDEX = 2
 
+SHELL_COUNT_ARR = [7,8,9]
+
 class SPG:
     def __init__(self, game):
         self.state = game.get_initial_state()
@@ -16,15 +18,8 @@ class SPG:
         self.node = None
         self.game_length = 1    # not needed here
 
-def ELO1CompetitivePlay(game, args, currentMCTS, res, res2, initPlayer):
+def ELO1CompetitivePlay(spGames, game, currentMCTS, res, res2, initPlayer):
     player = initPlayer
-    
-    spGames = []
-    shellCountArr = [7,8,9]
-    for spg in range(args['num_parallel_games_for_elo'] // 2):
-        shellCount = shellCountArr.pop()
-        shellCountArr.append(shellCount)
-        spGames.append(SPG(Congklak(7, shellCount)))
 
     while len(spGames) > 0:
         states = np.stack([spg.state for spg in spGames])
@@ -70,7 +65,7 @@ def ELO1CompetitivePlay(game, args, currentMCTS, res, res2, initPlayer):
                 policy = np.asarray(policy)
                 valid_moves = game.get_valid_moves(neutral_states[i])
                 policy *= valid_moves
-                #policy /= np.sum(policy)  <-- g perlu sih hasilnya bakal sama
+                policy /= np.sum(policy)
 
                 action = int(np.argmax(policy))
                 spg.state = game.get_next_state(spg.state, action, player)
@@ -94,15 +89,8 @@ def ELO1CompetitivePlay(game, args, currentMCTS, res, res2, initPlayer):
                 
         player = game.get_opponent(player)
 
-def ELO2CompetitivePlay(game, args, prevMCTS, currentMCTS, res, res2, initPlayer):
+def ELO2CompetitivePlay(spGames, game, prevMCTS, currentMCTS, res, res2, initPlayer):
     player = initPlayer
-
-    spGames = []
-    shellCountArr = [7,8,9]
-    for spg in range(args['num_parallel_games_for_elo'] // 2):
-        shellCount = shellCountArr.pop()
-        shellCountArr.append(shellCount)
-        spGames.append(SPG(Congklak(7, shellCount)))
 
     while len(spGames) > 0:
         states = np.stack([spg.state for spg in spGames])
@@ -143,16 +131,22 @@ def ELO2CompetitivePlay(game, args, prevMCTS, currentMCTS, res, res2, initPlayer
 
 # this method is only used after the first iteration of training
 # beginner agent will sample  actions from a uniform distribution, its elo is 0
-def calculateELO1(currentModel, game, args):
-    currentMCTS = MCTSParallel(game, args, currentModel) 
-
+def calculateELO1(currentModel, args):
     # player -1 win count not needed here
     res = [0,0,0]
     res2 = [0]
+    
+    for player in [1, -1]:
+        for shellCount in SHELL_COUNT_ARR:
+            spGames = []
+            game = Congklak(7, shellCount)
+            currentMCTS = MCTSParallel(game, args, currentModel)
+            num_parallel_comp_play = (args['num_parallel_games_for_elo'] // len(SHELL_COUNT_ARR)) // 2
+            for _ in range(num_parallel_comp_play):
+                spGames.append(SPG(game))
 
-    # setengan competitive playnya diawali dengan player 1, sisanya -1
-    ELO1CompetitivePlay(game, args, currentMCTS, res, res2, initPlayer=1)
-    ELO1CompetitivePlay(game, args, currentMCTS, res, res2, initPlayer=-1)
+            # setengan competitive playnya diawali dengan player 1, sisanya -1
+            ELO1CompetitivePlay(spGames, game, currentMCTS, res, res2, initPlayer=player)
     
     # tally results and calculate elo
     player1_win_count = res[PLAYER_1_WIN_INDEX]
@@ -169,17 +163,23 @@ def calculateELO1(currentModel, game, args):
     return currentModelElo, res2
 
 # this method used to calculate elo after the second iteration of training and upwards
-def calculateELO2(prevModel, prevModelElo, currentModel, game, args): 
-    prevMCTS = MCTSParallel(game, args, prevModel)
-    currentMCTS = MCTSParallel(game, args, currentModel)
-
+def calculateELO2(prevModel, prevModelElo, currentModel, args): 
     # player -1 win count not needed here
     res = [0,0,0] 
     res2 = [0]    
 
-    # setengan competitive playnya diawali dengan player 1, sisanya -1
-    ELO2CompetitivePlay(game, args, prevMCTS, currentMCTS, res, res2, initPlayer=1)
-    ELO2CompetitivePlay(game, args, prevMCTS, currentMCTS, res, res2, initPlayer=-1)
+    for player in [1, -1]:
+        for shellCount in SHELL_COUNT_ARR:
+            spGames = []
+            game = Congklak(7, shellCount)
+            prevMCTS = MCTSParallel(game, args, prevModel)
+            currentMCTS = MCTSParallel(game, args, currentModel)
+            num_parallel_comp_play = (args['num_parallel_games_for_elo'] // len(SHELL_COUNT_ARR)) // 2
+            for _ in range(num_parallel_comp_play):
+                spGames.append(SPG(game))
+
+            # setengan competitive playnya diawali dengan player 1, sisanya -1
+            ELO2CompetitivePlay(spGames, game, prevMCTS, currentMCTS, res, res2, initPlayer=player)
     
     # tally results and calculate elo
     player1_win_count = res[PLAYER_1_WIN_INDEX]
