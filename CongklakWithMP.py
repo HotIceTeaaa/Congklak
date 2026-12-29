@@ -1,7 +1,6 @@
 import numpy as np 
 import torch
 import torch.nn.functional as F
-from multiprocessing import Queue, Process
 import random
 import os
 import time
@@ -13,10 +12,14 @@ from Congklak import Congklak
 from Network import ResNet
 from MCTS import MCTSParallel
 
-import debugpy
+import multiprocessing as mp
+from multiprocessing import Queue, Process, Event
+from inference_server import RemoteNetwork, inference_server
+
+#import debugpy
 
 # Tell debugpy to attach to child processes
-debugpy.configure({"subProcess": True})
+#debugpy.configure({"subProcess": True})
 
 torch.manual_seed(0)
 
@@ -67,6 +70,7 @@ class AlphaZeroParallel:
         self.args = args
         self.mcts = MCTSParallel(game, args, network)
 
+    """
     def learn(self):
         # setup writer jangan di __init__ krn kalo pake mp objecknya harus di pickle, writer gbs di pickle, jadinya error
         str = f"{args['run_name']}_gamesPerIter={args['num_total_games']}_parallel_games={args['num_parallel_games']}_cpu={args['num_cpu_cores']}_num_simulation={args['num_searches']}_epoch={args['num_epochs']}_lr=0.001_cpuct={args['cpuct']}_temp={args['temperature']}_dir_alpha={args['dirichlet_alpha']}_dir_eps={args['dirichlet_epsilon']}_batch_size={args['batch_size']}"
@@ -165,24 +169,6 @@ class AlphaZeroParallel:
             writer.add_scalar('Selfplay/Player_-1_Win%', all_game_results[PLAYER_NEG_1_WIN_INDEX], iteration)
             writer.add_scalar('Selfplay/Draw%', all_game_results[DRAW_INDEX], iteration)
 
-            """
-            # everything below is for logging
-            print(f"=========================Iteration {iteration}===========================")
-            print(f'Time taken: {mins:.1f} mins')
-            print(f'Avg policy loss: {np.mean(all_policy_losses):.4f}')
-            print(f'Avg value loss: {np.mean(all_value_losses):.4f}')
-            print(f'Avg total loss: {np.mean(all_losses):.4f}')
-            print(f'Avg entropy: {np.mean(all_entropies):.4f}')
-            print()
-
-            all_game_results = all_game_results / np.sum(all_game_results) * 100 
-            print(f'Avg game length: {np.mean(all_game_lengths):.2f}')
-            print(f'player 1 win: {all_game_results[PLAYER_1_WIN_INDEX]:.0f}%')
-            print(f'player -1 win: {all_game_results[PLAYER_NEG_1_WIN_INDEX]:.0f}%')
-            print(f'draw: {all_game_results[DRAW_INDEX]:.0f}%')
-            print()
-            """
-
         # make sure writer finishes logging before script ends (important)
         writer.flush()
         writer.close()
@@ -211,7 +197,163 @@ class AlphaZeroParallel:
         game_results = game_results + return_game_results
 
         queue.put([memory, game_lengths, game_results])
+    """
+    
+    def learn(self):
+        str = f"{args['run_name']}_gamesPerIter={args['num_total_games']}_parallel_games={args['num_parallel_games']}_cpu={args['num_cpu_cores']}_num_simulation={args['num_searches']}_epoch={args['num_epochs']}_lr=0.001_cpuct={args['cpuct']}_temp={args['temperature']}_dir_alpha={args['dirichlet_alpha']}_dir_eps={args['dirichlet_epsilon']}_batch_size={args['batch_size']}"
+        writerFileName = get_unique_filename(f"runs", str)
+        writer = SummaryWriter(writerFileName)
+
+        prevModelElo = 0
+
+        for iteration in trange(self.args['num_iterations']):
+            start = time.perf_counter()
+
+            all_policy_losses = []
+            all_value_losses = []
+            all_losses = []
+            all_entropies = []
+            all_network_values = []
+            all_game_lengths = []
+            all_game_results = np.array([0, 0, 0])
+
+            # ---------- CHANGED: save current weights for the server ----------
+            run_name = args['run_name']
+            current_path = f"model_weights/{run_name}/current.pt"
+            torch.save(self.network.state_dict(), current_path)
+            # ---------------------------------------------------------------
+
+            # ---------- CHANGED: spawn inference server + workers ----------
+            num_workers = self.args['num_cpu_cores']
+
+            # One context for all shared IPC objects and the server.
+            ctx = mp.get_context("spawn")
+
+            request_queues  = [ctx.Queue() for _ in range(num_workers)]
+            response_queues = [ctx.Queue() for _ in range(num_workers)]
+            result_queue    = ctx.Queue()
+            stop_event      = ctx.Event()
+
+            server = ctx.Process(
+                target=inference_server,
+                args=(current_path, self.game.__class__, self.args,
+                    request_queues, response_queues, stop_event),
+            )
+            server.start()
+
+            # Workers can stay forked: they never touch CUDA and they inherit the queues via fork.
+            processes = []
+            for worker_id in range(num_workers):
+                p = Process(
+                    target=self.self_play_worker,
+                    args=(worker_id,
+                        request_queues[worker_id],
+                        response_queues[worker_id],
+                        self.game.__class__,
+                        self.args,
+                        result_queue),
+                )
+                processes.append(p)
+                p.start()
+
+            # Collect memory from all workers
+            all_memory = []
+            for _ in processes:
+                memory, game_lengths, game_results = result_queue.get()
+                all_memory.extend(memory)
+                all_game_lengths.extend(game_lengths)
+                all_game_results = all_game_results + game_results
+
+            # Join workers first, then stop the server
+            for p in processes:
+                p.join()
+
+            stop_event.set()
+            server.join()
+            # --------------------------------------------------------------
+
+            # Train on the aggregated memory (on main GPU)
+            self.network.train()
+            for epoch in range(self.args['num_epochs']):
+                policy_losses, value_losses, losses, entropies, network_values = self.train(all_memory)
+
+                all_policy_losses.append(policy_losses)
+                all_value_losses.append(value_losses)
+                all_losses.append(losses)
+                all_entropies.append(entropies)
+                all_network_values.append(network_values)
+
+            end = time.perf_counter()
+            mins = (end - start) / 60
+
+            # ---------- CHANGED: forward slashes in paths ----------
+            torch.save(self.network.state_dict(),   f"model_weights/{run_name}/Iter{iteration}.pt")
+            torch.save(self.optimizer.state_dict(), f"optimizer_weights/{run_name}/Iter{iteration}.pt")
+            # -------------------------------------------------------
+
+            self.network.eval()
+
+            if iteration == 0:
+                elo, res2 = calculateELO1(self.network, self.args)
+                startFirstThenWinCount = res2[0]
+            else:
+                device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+                # ---------- CHANGED: forward slashes ----------
+                prevModelPath = f"model_weights/{run_name}/Iter{iteration - 1}.pt"
+                # ---------------------------------------------
+
+                prevModel = ResNet(game, 9, 128, device)
+                prevModel.load_state_dict(torch.load(prevModelPath, map_location=device))
+                prevModel.eval()
+
+                elo, res2 = calculateELO2(prevModel, prevModelElo, self.network, self.args)
+                startFirstThenWinCount = res2[0]
+
+            prevModelElo = elo
+
+            # logging (unchanged)
+            writer.add_scalar('Loss/Avg_Policy', np.mean(all_policy_losses), iteration)
+            writer.add_scalar('Loss/Avg_Value', np.mean(all_value_losses), iteration)
+            writer.add_scalar('Loss/Avg_Total_Loss', np.mean(all_losses), iteration)
+            writer.add_scalar('Networks/Avg_Entropy', np.mean(all_entropies), iteration)
+            writer.add_histogram('Networks/Value_Predictions', np.asarray(all_network_values), iteration)
+            writer.add_scalar('Selfplay/Avg_Game_Length', np.mean(all_game_lengths), iteration)
+
+            writer.add_scalar('Performance/Elo', elo, iteration)
+            startFirstThenWinPercent = startFirstThenWinCount / self.args["num_parallel_games_for_elo"] * 100
+            writer.add_scalar('Performance/Start_First_Then_Win%', startFirstThenWinPercent, iteration)
+
+            all_game_results = all_game_results / np.sum(all_game_results) * 100
+            writer.add_scalar('Selfplay/Player_1_Win%', all_game_results[PLAYER_1_WIN_INDEX], iteration)
+            writer.add_scalar('Selfplay/Player_-1_Win%', all_game_results[PLAYER_NEG_1_WIN_INDEX], iteration)
+            writer.add_scalar('Selfplay/Draw%', all_game_results[DRAW_INDEX], iteration)
+
+        writer.flush()
+        writer.close()
+        time.sleep(1)
         
+    def self_play_worker(self, worker_id, request_queue, response_queue, game_class, args, result_queue):
+        print(f"[WORKER {worker_id}] started, pid={os.getpid()}", flush=True)
+
+        # Must be set before any torch call so this process stays CPU-only
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+        os.environ["OMP_NUM_THREADS"] = "1"
+        os.environ["MKL_NUM_THREADS"] = "1"
+
+        import torch
+        torch.set_num_threads(1)
+
+        game = game_class()
+        network = RemoteNetwork(request_queue, response_queue)
+        alphaZero = AlphaZeroParallel(network, None, game, args)
+
+        print(f"[WORKER {worker_id}] entering selfPlay", flush=True)
+
+        memory, game_lengths, game_results = alphaZero.selfPlay()
+
+        print(f"[WORKER {worker_id}] finished selfPlay", flush=True)
+        result_queue.put([memory, game_lengths, game_results])
+
     def selfPlay(self):
         return_memory = []
         return_game_lengths = []
@@ -328,13 +470,13 @@ if __name__ == '__main__':
     optimizer = torch.optim.Adam(network.parameters(), lr=0.001, weight_decay=0.0001)
 
     args = {
-        'run_name': "Baseline",
-        'num_searches': 600,        # 600
-        'num_iterations': 30,        # 8 
-        'num_total_games': 500, # 500
-        'num_parallel_games': 125,  # 125
-        'num_parallel_games_for_elo': 100,   # 100
-        'num_cpu_cores': 4, #4
+        'run_name': "FastBaselineLinux",
+        'num_searches': 100,        # 600
+        'num_iterations': 100,        # 8 
+        'num_total_games': 20, # 500
+        'num_parallel_games': 20,  # 125
+        'num_parallel_games_for_elo': 10,   # 100
+        'num_cpu_cores': 2, #4
         'num_epochs': 4,
         'batch_size': 128, #128
         'cpuct': 2,
@@ -403,12 +545,20 @@ todo:
 
 
 INSTALL
-venv 3.6.8
-CUDA 11.3.r11.3/compiler.29920130_0
+venv 3.10.14
+source .venv/bin/activate
 
-pip install numpy 
-pip install tensorboard
-pip install torch==1.10.2+cu113 torchvision==0.11.2+cu113 torchaudio==0.10.2+cu113 -f https://download.pytorch.org/whl/torch_stable.html
-pip install tqdm
-pip install debugpy==1.5.1
+sudo apt update
+sudo apt install nvidia-driver-595-open
+sudo reboot
+
+verify with:
+nvidia-smi
+outputnya:
+NVIDIA-SMI 595.91.07              Driver Version: 595.91.07      CUDA Version: 13.2
+sepertinya backwards compatible sama CUDA 12.4 sama run pytorch 2.4.0
+
+pip install --upgrade pip
+pip install numpy tensorboard tqdm debugpy
+pip install torch==2.4.0 torchvision==0.19.0 torchaudio==2.4.0 --index-url https://download.pytorch.org/whl/cu124
 """

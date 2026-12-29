@@ -1,0 +1,19 @@
+# Virtual environments
+.venv/
+venv/
+
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# Training artifacts and weights
+model_weights/
+optimizer_weights/
+runs/
+*.pt
+*.pth
+*.safetensors
+
+# Editor / local environment
+.vscode/
+.python-version
