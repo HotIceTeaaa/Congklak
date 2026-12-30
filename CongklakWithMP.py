@@ -1,8 +1,11 @@
+import os
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
 import numpy as np 
 import torch
 import torch.nn.functional as F
 import random
-import os
 import time
 from torch.utils.tensorboard import SummaryWriter
 from tqdm import trange
@@ -13,8 +16,6 @@ from Network import ResNet
 from MCTS import MCTSParallel
 
 import multiprocessing as mp
-from multiprocessing import Queue, Process, Event
-from inference_server import RemoteNetwork, inference_server
 
 #import debugpy
 
@@ -217,60 +218,40 @@ class AlphaZeroParallel:
             all_game_lengths = []
             all_game_results = np.array([0, 0, 0])
 
-            # ---------- CHANGED: save current weights for the server ----------
             run_name = args['run_name']
             current_path = f"model_weights/{run_name}/current.pt"
             torch.save(self.network.state_dict(), current_path)
-            # ---------------------------------------------------------------
 
-            # ---------- CHANGED: spawn inference server + workers ----------
             num_workers = self.args['num_cpu_cores']
+            total_games = self.args['num_total_games']
+            # Keep batches large for the GPU, but make enough chunks for every worker to get some.
+            chunk_size = max(1, min(self.args['num_parallel_games'], total_games // max(1, num_workers)))
+            total_chunks = (total_games + chunk_size - 1) // chunk_size
 
-            # One context for all shared IPC objects and the server.
             ctx = mp.get_context("spawn")
+            chunk_counter = ctx.Value('i', 0)
+            chunk_lock = ctx.Lock()
+            result_queue = ctx.Queue()
 
-            request_queues  = [ctx.Queue() for _ in range(num_workers)]
-            response_queues = [ctx.Queue() for _ in range(num_workers)]
-            result_queue    = ctx.Queue()
-            stop_event      = ctx.Event()
-
-            server = ctx.Process(
-                target=inference_server,
-                args=(current_path, self.game.__class__, self.args,
-                    request_queues, response_queues, stop_event),
-            )
-            server.start()
-
-            # Workers can stay forked: they never touch CUDA and they inherit the queues via fork.
             processes = []
-            for worker_id in range(num_workers):
-                p = Process(
-                    target=self.self_play_worker,
-                    args=(worker_id,
-                        request_queues[worker_id],
-                        response_queues[worker_id],
-                        self.game.__class__,
-                        self.args,
-                        result_queue),
+            for _ in range(num_workers):
+                p = ctx.Process(
+                    target=self_play_worker,
+                    args=(current_path, self.game.__class__, self.args,
+                          chunk_counter, chunk_lock, chunk_size, total_games, result_queue),
                 )
-                processes.append(p)
                 p.start()
+                processes.append(p)
 
-            # Collect memory from all workers
             all_memory = []
-            for _ in processes:
+            for _ in range(total_chunks):
                 memory, game_lengths, game_results = result_queue.get()
                 all_memory.extend(memory)
                 all_game_lengths.extend(game_lengths)
                 all_game_results = all_game_results + game_results
 
-            # Join workers first, then stop the server
             for p in processes:
                 p.join()
-
-            stop_event.set()
-            server.join()
-            # --------------------------------------------------------------
 
             # Train on the aggregated memory (on main GPU)
             self.network.train()
@@ -332,35 +313,16 @@ class AlphaZeroParallel:
         writer.close()
         time.sleep(1)
         
-    def self_play_worker(self, worker_id, request_queue, response_queue, game_class, args, result_queue):
-        print(f"[WORKER {worker_id}] started, pid={os.getpid()}", flush=True)
+    def selfPlay(self, num_parallel_games=None):
+        if num_parallel_games is None:
+            num_parallel_games = self.args['num_parallel_games']
 
-        # Must be set before any torch call so this process stays CPU-only
-        os.environ["CUDA_VISIBLE_DEVICES"] = ""
-        os.environ["OMP_NUM_THREADS"] = "1"
-        os.environ["MKL_NUM_THREADS"] = "1"
-
-        import torch
-        torch.set_num_threads(1)
-
-        game = game_class()
-        network = RemoteNetwork(request_queue, response_queue)
-        alphaZero = AlphaZeroParallel(network, None, game, args)
-
-        print(f"[WORKER {worker_id}] entering selfPlay", flush=True)
-
-        memory, game_lengths, game_results = alphaZero.selfPlay()
-
-        print(f"[WORKER {worker_id}] finished selfPlay", flush=True)
-        result_queue.put([memory, game_lengths, game_results])
-
-    def selfPlay(self):
         return_memory = []
         return_game_lengths = []
         return_game_results = np.array([0, 0, 0])
 
         player = 1 if np.random.random() < 0.5 else -1      # 50-50 chance of starting with player 1 or -1
-        spGames = [SPG(self.game) for spg in range(self.args['num_parallel_games'])]
+        spGames = [SPG(self.game) for spg in range(num_parallel_games)]
         
         while len(spGames) > 0:
             states = np.stack([spg.state for spg in spGames])
@@ -462,6 +424,31 @@ class AlphaZeroParallel:
         return policy_losses, value_losses, losses, entropies, network_values
 
 
+def self_play_worker(network_path, game_class, args, chunk_counter, chunk_lock,
+                     chunk_size, total_games, result_queue):
+    torch.set_num_threads(1)
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    game = game_class()
+    network = ResNet(game, 9, 128, device)
+    network.load_state_dict(torch.load(network_path, map_location=device))
+    network.eval()
+    alphaZero = AlphaZeroParallel(network, None, game, args)
+
+    while True:
+        with chunk_lock:
+            chunk_id = chunk_counter.value
+            chunk_counter.value += 1
+
+        start_game = chunk_id * chunk_size
+        if start_game >= total_games:
+            break
+
+        num_games = min(chunk_size, total_games - start_game)
+        memory, game_lengths, game_results = alphaZero.selfPlay(num_parallel_games=num_games)
+        result_queue.put([memory, game_lengths, game_results])
+
+
 if __name__ == '__main__':
     game = Congklak()
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -470,11 +457,11 @@ if __name__ == '__main__':
     optimizer = torch.optim.Adam(network.parameters(), lr=0.001, weight_decay=0.0001)
 
     args = {
-        'run_name': "FastBaselineLinux",
-        'num_searches': 100,        # 600
+        'run_name': "TestAfterRevert",
+        'num_searches': 20,        # 600
         'num_iterations': 100,        # 8 
         'num_total_games': 20, # 500
-        'num_parallel_games': 20,  # 125
+        'num_parallel_games': 10,  # 125
         'num_parallel_games_for_elo': 10,   # 100
         'num_cpu_cores': 2, #4
         'num_epochs': 4,
