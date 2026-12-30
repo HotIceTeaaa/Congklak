@@ -7,12 +7,12 @@ __pycache__/
 *.py[cod]
 
 # Training artifacts and weights
-model_weights/
-optimizer_weights/
-runs/
-*.pt
-*.pth
-*.safetensors
+# model_weights/
+# optimizer_weights/
+# runs/
+# *.pt
+# *.pth
+# *.safetensors
 
 # Editor / local environment
 .vscode/
