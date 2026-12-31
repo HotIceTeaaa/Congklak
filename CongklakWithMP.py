@@ -13,11 +13,6 @@ from Congklak import Congklak
 from Network import ResNet
 from MCTS import MCTSParallel
 
-import debugpy
-
-# Tell debugpy to attach to child processes
-debugpy.configure({"subProcess": True})
-
 torch.manual_seed(0)
 
 PLAYER_1_WIN_INDEX = 0
@@ -72,12 +67,11 @@ class AlphaZeroParallel:
         str = f"{args['run_name']}_gamesPerIter={args['num_total_games']}_parallel_games={args['num_parallel_games']}_cpu={args['num_cpu_cores']}_num_simulation={args['num_searches']}_epoch={args['num_epochs']}_lr=0.001_cpuct={args['cpuct']}_temp={args['temperature']}_dir_alpha={args['dirichlet_alpha']}_dir_eps={args['dirichlet_epsilon']}_batch_size={args['batch_size']}"
         writerFileName = get_unique_filename(f"runs", str)
         writer = SummaryWriter(writerFileName)
-        
-        prevModelElo = 0
 
         for iteration in trange(self.args['num_iterations']):
             start = time.perf_counter()
 
+            prevModelElo = 0
             all_policy_losses = []
             all_value_losses = []
             all_losses = []
@@ -133,8 +127,7 @@ class AlphaZeroParallel:
             self.network.eval()
 
             if iteration == 0:
-                elo, res2 = calculateELO1(self.network, self.args)
-                startFirstThenWinCount = res2[0]
+                elo = calculateELO1(self.network, self.args)
             else:
                 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
                 prevModelPath = f"model_weights\{args['run_name']}\Iter{iteration - 1}.pt"
@@ -143,8 +136,7 @@ class AlphaZeroParallel:
                 prevModel.load_state_dict(torch.load(prevModelPath, map_location=device))
                 prevModel.eval()
 
-                elo, res2 = calculateELO2(prevModel, prevModelElo, self.network, self.args)
-                startFirstThenWinCount = res2[0]
+                elo = calculateELO2(prevModel, prevModelElo, self.network, self.args)
 
             prevModelElo = elo
 
@@ -155,11 +147,9 @@ class AlphaZeroParallel:
             writer.add_scalar('Networks/Avg_Entropy', np.mean(all_entropies), iteration)
             writer.add_histogram('Networks/Value_Predictions', np.asarray(all_network_values), iteration)
             writer.add_scalar('Selfplay/Avg_Game_Length', np.mean(all_game_lengths), iteration)
-
             writer.add_scalar('Performance/Elo', elo, iteration)
-            startFirstThenWinPercent = startFirstThenWinCount / self.args["num_parallel_games_for_elo"] * 100
-            writer.add_scalar('Performance/Start_First_Then_Win%', startFirstThenWinPercent, iteration)
-        
+
+            # normalize then turn into percents
             all_game_results = all_game_results / np.sum(all_game_results) * 100        
             writer.add_scalar('Selfplay/Player_1_Win%', all_game_results[PLAYER_1_WIN_INDEX], iteration)
             writer.add_scalar('Selfplay/Player_-1_Win%', all_game_results[PLAYER_NEG_1_WIN_INDEX], iteration)
@@ -224,7 +214,7 @@ class AlphaZeroParallel:
             states = np.stack([spg.state for spg in spGames])
             neutral_states = self.game.change_perspective(states, player)
             
-            self.mcts.search(neutral_states, spGames, useNoise=True)
+            self.mcts.search(neutral_states, spGames)
             
             for i in range(len(spGames))[::-1]:
                 spg = spGames[i]
@@ -333,8 +323,8 @@ if __name__ == '__main__':
         'num_iterations': 30,        # 8 
         'num_total_games': 500, # 500
         'num_parallel_games': 125,  # 125
-        'num_parallel_games_for_elo': 100,   # 100
         'num_cpu_cores': 4, #4
+        'num_games_for_elo': 100,   # 100
         'num_epochs': 4,
         'batch_size': 128, #128
         'cpuct': 2,
@@ -356,44 +346,27 @@ tensorboard --logdir=runs
 http://localhost:6006/
 
 Notes:
-- cara biar bs debug di mp: 1)pip install debugpy==1.5.1 2)download debugpy version 1.5.1 di extensions vsc 3)set debugpy.configure({"subProcess": True}) 4)harus atur launch.json mungkin
 - congklak cuma perlu satu instance aja, bs di reuse dmn aja. tapi biar bagus di bbrp tempat dibuat instance baru
 - mcts juga sama, asal networknya sama bisa di reuse dmn aja
-
-- contoh neutral state 
-[l1p1, l2p1, ..., l7p1, hp1, l1p-1, l2p-1, ..., l7p-1, hp-1, s]
-
-
-- contoh state dr prespektif player 1 
-[l1p1, l2p1, ..., l7p1, hp1, l1p-1, l2p-1, ..., l7p-1, hp-1, s]
-
-
-- contoh state dr prespektif player -1 
-[l1p-1, l2p-1, ..., l7p-1, hp-1, l1p1, l2p1, ..., l7p1, hp1, s]
-
-                        l = lobang
-                        p1 = player 1
-                        p-1 = player -1
-                        s = skip
-                        h = home
-
-- get_value_and_terminated() argument action diganti player. inputnya tetep sama 
-- biar gampang, get next state() selalu expect state dari prespective player 1. Kalo argumen playernya -1, di change prespective di awal dan sebelom return
-
-- for more accurate elos, increase num_parallel_games_for_elo
+- Contoh neutral state, state prespective player 1, state prespective player -1 
+- for more accurate elos, increase num_games_for_elo
 - congklak without MP blom sama dengan congklak with MP
 - state is not properly represented for nn
 - added 50-50 chance of starting with player 1 or -1
 - skip index gbs diganti jadi variable di class Congklak krn networknya harus blajar kalo ad angka 1 di skip index actionnya harus 7 (skip).
 - sebelom muzero, review cat flow. cat flow mungkin udh g valid lagi krn beberapa kode udh di ganti.
 - added temperature_action_probs /= np.sum(temperature_action_probs) to prevent ValueError: probabilities do not sum to 1
+- get_value_and_terminated() argument action diganti player. inputnya tetep sama 
+- biar gampang, get next state() selalu expect state dari prespective player == 1. Kalo argumen playernya == -1, di change prespective di awal dan sebelom return
 - Biasanya game2 yg udh solved berakhir dalam draw selama agentnya play optimally. tapi untuk congklak jarang draw krn susah untuk draw. draw kan harus 49-49, kebanyakan game berakhir dengan poin selain itu.
   optimal di congklak adalah siapapun yg menang duluan menang.
 
 todo:
 - cb nanti compare elo growth dari berbagai macam shell sama hole count.
+- gbs debug. Pake debug py old jg gbs. katanya versionnya corrupt, harus reinstall?
 - setiap projek harus bikin venv baru dengan semua importsnya jadi bikin penuh storage. solution?
-- implementasi sekarang spawn 1 network di masing2 process which is innefficient. AKan lebi baik jk pake 1 network untuk semua processes tapi kompleks pake ray ato torch.multiprocessing
+- implementasi sekarang spawn 1 network di masing2 process which is innefficient.
+ AKan lebi baik jk pake 1 network untuk semua processes tapi kompleks kyk pake ray ato torch.multiprocessing
 - run on linux to see how much faster
 - hyperparam opt like cpuct and temp (also bikin first few steps pake temp, kemudian argmax)
 - tes sim 50 doang ok g save time? Bs match the strength dengan waktu training yg lebih kurang/kurleb sama? 
@@ -410,5 +383,4 @@ pip install numpy
 pip install tensorboard
 pip install torch==1.10.2+cu113 torchvision==0.11.2+cu113 torchaudio==0.10.2+cu113 -f https://download.pytorch.org/whl/torch_stable.html
 pip install tqdm
-pip install debugpy==1.5.1
 """
